@@ -372,6 +372,10 @@ when a `v*` tag is pushed, and attached to the GitHub Release.
   full-screen (standalone) with the Moosic icon; lock-screen / Control Center
   play-pause, next/prev and seek work through the Media Session API (metadata +
   cover art, `setPositionState`).
+- On iPhone and iPad, Moosic plays directly through the browser's audio element
+  so a suspended Web Audio context can't mute it in the background. Live per-song
+  loudness adjustments are not applied on those devices. Advancing to the next
+  track while locked still depends on iOS allowing the page to start it.
 - **Offline:** use **Save offline** on a song (⋮ / right-click menu), an album,
   or a playlist. The service worker caches the MP3 (max 60 tracks) and serves
   Range requests from the cache, so cached tracks play without a connection.

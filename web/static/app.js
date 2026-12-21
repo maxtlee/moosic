@@ -8,6 +8,9 @@ const BASE = new URL(".", location.href).pathname; // directory of the current U
 const $ = (sel) => document.querySelector(sel);
 
 const audio = $("#audio");
+// iPadOS Safari can identify itself as a Mac in desktop mode.
+const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const HISTORY_LIMIT = 200; // how many recently played entries to keep
 
 const state = {
@@ -1224,23 +1227,14 @@ function recordPlayed(id) {
   if (state.viewType === "history") renderHistory();
 }
 
-/* Per-song loudness trim. A Web Audio gain node lets us boost quiet tracks
- * (audio.volume is capped at 1.0); the element's own volume slider still works
- * upstream of this node.
- *
- * iOS quirks this works around:
- *  - Routing the <audio> element through a MediaElementSource makes it play
- *    *only* through the AudioContext, so if iOS suspends the context (e.g. when
- *    the PWA is backgrounded) playback goes silent. We resume the context on
- *    play, visibility, focus and the first user gesture.
- *  - Pausing a MediaElementSource can replay a short (~0.25 s) buffered segment
- *    on Safari/iOS. Muting the gain node just before pausing hides it; the gain
- *    is restored on the next play. */
+/* A Web Audio gain node lets us boost quiet tracks (audio.volume is capped at
+ * 1.0). On iOS never attach the element to the graph: it would then depend on
+ * an AudioContext that WebKit can suspend when the app is backgrounded. */
 let audioGraphCtx = null;
 let audioGraphGain = null;
 let currentGainDb = 0;
 function ensureAudioGraph() {
-  if (audioGraphGain) return;
+  if (IS_IOS || audioGraphGain) return;
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return;
   try {
@@ -1270,12 +1264,18 @@ function resumeAudioGraph() {
     audioGraphCtx.resume().catch(() => {});
   }
 }
-// Pause with the graph muted so iOS doesn't leak the tail buffer.
+// Mute the graph on pause to suppress any leftover buffered audio.
 function pausePlayback() {
   if (audioGraphGain) audioGraphGain.gain.value = 0;
   audio.pause();
 }
 function startPlayback() {
+  if (IS_IOS) {
+    try {
+      const session = navigator.audioSession;
+      if (session && session.type !== "playback") session.type = "playback";
+    } catch (_) { /* direct playback still works without AudioSession */ }
+  }
   ensureAudioGraph();
   resumeAudioGraph();
   if (audioGraphGain) audioGraphGain.gain.value = gainFactor(currentGainDb);
@@ -2521,18 +2521,16 @@ audio.addEventListener("ended", () => {
 });
 audio.addEventListener("error", () => { if (state.currentId) toast("Could not play that track", true); });
 
-// iOS suspends the AudioContext when the PWA is backgrounded or the tab is
-// hidden; since the <audio> element is routed through it, a suspended context
-// silences playback (the "backgrounding mutes the volume" bug). Resume whenever
-// we return to the foreground and on the next user gesture (iOS needs a
-// gesture to unlock audio).
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") resumeAudioGraph();
-});
-window.addEventListener("pageshow", resumeAudioGraph);
-window.addEventListener("focus", resumeAudioGraph);
-["pointerdown", "touchend", "keydown"].forEach((ev) =>
-  document.addEventListener(ev, resumeAudioGraph, { passive: true }));
+// Recover the gain graph on platforms that use it. iOS plays directly.
+if (!IS_IOS) {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") resumeAudioGraph();
+  });
+  window.addEventListener("pageshow", resumeAudioGraph);
+  window.addEventListener("focus", resumeAudioGraph);
+  ["pointerdown", "touchend", "keydown"].forEach((ev) =>
+    document.addEventListener(ev, resumeAudioGraph, { passive: true }));
+}
 
 document.querySelectorAll(".js-seek").forEach((el) => {
   el.addEventListener("input", () => {
@@ -3017,8 +3015,7 @@ function showInfo(title, lines) {
 function setupInstallBanner() {
   const standalone = window.navigator.standalone === true
     || window.matchMedia("(display-mode: standalone)").matches;
-  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  if (isIOS && !standalone && localStorage.getItem("moosic.installDismissed") !== "1") {
+  if (IS_IOS && !standalone && localStorage.getItem("moosic.installDismissed") !== "1") {
     $("#install-banner").hidden = false;
   }
   $("#install-dismiss").onclick = () => {
