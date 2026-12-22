@@ -6,10 +6,14 @@
  *   requests are served as 206 slices from that cache. Opportunistic caching
  *   only happens for full (non-Range) audio fetches. Capped at MAX_AUDIO.
  */
-const VERSION = "v5-nav-history-audio";
+const VERSION = "v12-library";
 const SHELL = `moosic-shell-${VERSION}`;
 const STATIC_CACHE = `moosic-static-${VERSION}`;
-const AUDIO = `moosic-audio-${VERSION}`;
+// Audio is a durable cache, independent of the app shell. Reuse GitHub's
+// existing cache in place and keep the previous live cache as a read fallback.
+const AUDIO = "moosic-audio-v5-nav-history-audio";
+const LIVE_AUDIO = "moosic-audio-v11-admin";
+const AUDIO_CACHES = [AUDIO, LIVE_AUDIO];
 const COVERS = `moosic-covers-${VERSION}`;
 const MAX_AUDIO = 60;
 
@@ -20,15 +24,18 @@ const SHELL_URLS = [
   "favicon.gif", "favicon-32.png",
   "static/icon-192.png", "static/icon-512.png",
 ];
+const STATIC_URLS = ["static/style.css?v=20261222-library", "static/app.js?v=20261222-library"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
-    const cache = await caches.open(SHELL);
-    await Promise.all(SHELL_URLS.map(async (p) => {
-      try {
-        const r = await fetch(abs(p), { cache: "reload" });
-        if (r.ok) await cache.put(abs(p), r);
-      } catch (_) { /* offline install: best effort */ }
+    await Promise.all([[SHELL, SHELL_URLS], [STATIC_CACHE, STATIC_URLS]].map(async ([name, urls]) => {
+      const cache = await caches.open(name);
+      await Promise.all(urls.map(async (p) => {
+        try {
+          const r = await fetch(abs(p), { cache: "reload" });
+          if (r.ok) await cache.put(abs(p), r);
+        } catch (_) { /* offline install: best effort */ }
+      }));
     }));
     self.skipWaiting();
   })());
@@ -36,7 +43,7 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
-    const keep = new Set([SHELL, STATIC_CACHE, AUDIO, COVERS]);
+    const keep = new Set([SHELL, STATIC_CACHE, COVERS, ...AUDIO_CACHES]);
     // Cache Storage is origin-scoped (other Funnel apps share it); only clean
     // up this app's old caches.
     for (const key of await caches.keys()) {
@@ -107,7 +114,7 @@ function parseRange(header, size) {
 
 async function audioHandler(req) {
   const cache = await caches.open(AUDIO);
-  const cachedResp = await cache.match(req.url);
+  const cachedResp = await cache.match(req.url) || await caches.match(req.url, { cacheName: LIVE_AUDIO });
   const rangeHeader = req.headers.get("range");
 
   if (cachedResp) {
@@ -139,8 +146,7 @@ async function audioHandler(req) {
   if (rangeHeader) return fetch(req);
   const resp = await fetch(req);
   if (resp.ok) {
-    cache.put(req.url, resp.clone());
-    trim(AUDIO, MAX_AUDIO);
+    try { await storeAudio(req.url, resp.clone()); } catch (_) { /* playback still works */ }
   }
   return resp;
 }
@@ -149,6 +155,21 @@ async function trim(cacheName, max) {
   const cache = await caches.open(cacheName);
   const keys = await cache.keys();
   for (let i = 0; i < keys.length - max; i++) await cache.delete(keys[i]);
+}
+
+async function storeAudio(url, resp) {
+  const cache = await caches.open(AUDIO);
+  await cache.put(url, resp);
+  await deleteCachedUrls([LIVE_AUDIO], [url]);
+  await trim(AUDIO, MAX_AUDIO);
+}
+
+async function deleteCachedUrls(names, urls) {
+  for (const name of names) {
+    if (!await caches.has(name)) continue;
+    const cache = await caches.open(name);
+    for (const url of urls) await cache.delete(url);
+  }
 }
 
 self.addEventListener("message", (event) => {
@@ -161,9 +182,7 @@ self.addEventListener("message", (event) => {
         const resp = await fetch(data.url);
         const ok = resp.ok && resp.status === 200;
         if (ok) {
-          const cache = await caches.open(AUDIO);
-          await cache.put(data.url, resp.clone());
-          await trim(AUDIO, MAX_AUDIO);
+          await storeAudio(data.url, resp);
         }
         reply({ type: "CACHED", id: data.id, reqId: data.reqId, ok });
       } catch (_) {
@@ -171,7 +190,7 @@ self.addEventListener("message", (event) => {
       }
     })());
   } else if (data.type === "UNCACHE_TRACK") {
-    event.waitUntil(caches.open(AUDIO).then((c) => c.delete(data.url)));
+    event.waitUntil(deleteCachedUrls(AUDIO_CACHES, [data.url]));
   } else if (data.type === "UNCACHE_URLS") {
     // Evict both audio and cover bytes for URLs whose file changed under the
     // same song id (a wrong-match replacement keeps the id but swaps the MP3
@@ -179,18 +198,16 @@ self.addEventListener("message", (event) => {
     // reloads the <audio> element / re-renders covers.
     event.waitUntil((async () => {
       const urls = Array.isArray(data.urls) ? data.urls : [];
-      for (const name of [AUDIO, COVERS]) {
-        const cache = await caches.open(name);
-        for (const url of urls) await cache.delete(url);
-      }
+      await deleteCachedUrls([...AUDIO_CACHES, COVERS], urls);
       reply({ type: "UNCACHED", reqId: data.reqId, ok: true });
     })());
   } else if (data.type === "IS_CACHED") {
     event.waitUntil((async () => {
-      const hit = await caches.match(data.url);
+      const hit = await caches.match(data.url, { cacheName: AUDIO })
+        || await caches.match(data.url, { cacheName: LIVE_AUDIO });
       reply({ type: "IS_CACHED", id: data.id, cached: !!hit });
     })());
   } else if (data.type === "CLEAR_AUDIO") {
-    event.waitUntil(caches.delete(AUDIO));
+    event.waitUntil(Promise.all(AUDIO_CACHES.map((name) => caches.delete(name))));
   }
 });

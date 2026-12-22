@@ -31,6 +31,7 @@ DATA_DIR = Path(os.environ.get("MOOSIC_DATA", Path.home() / "Projects" / "Music"
 MASTER = DATA_DIR / "master.json"
 RATINGS = DATA_DIR / "ratings.json"
 GAINS = DATA_DIR / "gains.json"
+TAGS = DATA_DIR / "tags.json"
 BAD_LINKS = DATA_DIR / "bad_links.json"
 SUGGESTIONS = DATA_DIR / "suggestions.json"
 PLAYLISTS_DIR = DATA_DIR / "playlists"
@@ -40,6 +41,10 @@ LOCK_PATH = DATA_DIR / ".locks" / "music.lock"
 
 SAFE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MAX_MESSAGE = 200
+MAX_TAG_LEN = 24
+MAX_TAGS_PER_SONG = 16
+# Leave room for IDs derived from the web API's 500-character URL field.
+TAG_SONG_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,511}")
 
 GIT_ENV = {
     **os.environ,
@@ -214,6 +219,65 @@ def save_gains(gains: dict[str, float]) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# free-form song tags ("study", "banger", ...)
+# --------------------------------------------------------------------------- #
+def clean_tag(value: str) -> str:
+    """Canonical tag form: NFKC, no leading '#', single-spaced, casefolded."""
+    s = unicodedata.normalize("NFKC", value or "").strip()
+    s = re.sub(r"^#+\s*", "", s)
+    s = re.sub(r"\s+", " ", s)
+    return s.casefold()[:MAX_TAG_LEN].strip()
+
+
+def normalize_tags(values) -> list[str]:
+    """Sanitize a user-supplied tag list: strings only, deduped, capped."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values if isinstance(values, (list, tuple, set)) else []:
+        if not isinstance(value, str):
+            continue
+        tag = clean_tag(value)
+        if not tag or tag in seen:
+            continue
+        seen.add(tag)
+        out.append(tag)
+        if len(out) >= MAX_TAGS_PER_SONG:
+            break
+    return out
+
+
+def load_tags() -> dict[str, list[str]]:
+    if not TAGS.is_file():
+        return {}
+    try:
+        data = json.loads(TAGS.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    raw = data.get("tags") if isinstance(data, dict) and "tags" in data else data
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, list[str]] = {}
+    for sid, values in raw.items():
+        tags = normalize_tags(values)
+        if tags:
+            out[sid] = tags
+    return out
+
+
+def save_tags(tags: dict[str, list[str]]) -> None:
+    clean: dict[str, list[str]] = {}
+    for sid, values in sorted(tags.items()):
+        tags_for_song = normalize_tags(values)
+        if tags_for_song:
+            clean[sid] = tags_for_song
+    _write_json(TAGS, {
+        "version": 1,
+        "updated": now_iso(),
+        "tags": clean,
+    })
+
+
+# --------------------------------------------------------------------------- #
 # public bugs & suggestions
 # --------------------------------------------------------------------------- #
 def load_suggestions() -> list[dict]:
@@ -366,14 +430,24 @@ def unique_slug(name: str, exclude: str | None = None) -> str:
 # locking
 # --------------------------------------------------------------------------- #
 @contextlib.contextmanager
-def flock():
-    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOCK_PATH, "w") as fh:
+def _file_lock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             yield
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def flock():
+    return _file_lock(LOCK_PATH)
+
+
+def git_lock():
+    # Acquire before flock() when both are needed. Release the library lock
+    # before potentially slow network I/O, but keep other Git writers out.
+    return _file_lock(LOCK_PATH.with_name("git.lock"))
 
 
 # --------------------------------------------------------------------------- #
@@ -409,7 +483,22 @@ def git_status() -> dict:
 
 
 def commit_push(message: str, push: bool = True) -> dict:
-    """Stage everything, commit, and (optionally) push. Caller should hold flock()."""
+    """Manual commit. Do not call while holding flock()."""
+    with git_lock():
+        with flock():
+            result = _commit_all(message)
+        if push and result["committed"]:
+            try:
+                p = _git("push", check=False, timeout=120)
+                result["pushed"] = p.returncode == 0
+                if p.returncode != 0:
+                    result["detail"] = (p.stdout + p.stderr).strip()[:400]
+            except (subprocess.SubprocessError, OSError):
+                result["detail"] = "push failed (commit is local)"
+        return result
+
+
+def _commit_all(message: str) -> dict:
     message = " ".join((message or "").split())[:MAX_MESSAGE] or "web edit"
     try:
         _git("add", "-A")
@@ -420,15 +509,6 @@ def commit_push(message: str, push: bool = True) -> dict:
             return {"committed": False, "pushed": False,
                     "detail": (commit.stdout + commit.stderr).strip()[:400]}
         sha = _git("rev-parse", "--short", "HEAD").stdout.strip()
-        result = {"committed": True, "sha": sha, "pushed": False}
-        if push:
-            try:
-                p = _git("push", check=False, timeout=120)
-                result["pushed"] = p.returncode == 0
-                if p.returncode != 0:
-                    result["detail"] = (p.stdout + p.stderr).strip()[:400]
-            except subprocess.TimeoutExpired:
-                result["detail"] = "push timed out (commit is local)"
-        return result
+        return {"committed": True, "sha": sha, "pushed": False}
     except (subprocess.SubprocessError, OSError) as exc:
         return {"committed": False, "pushed": False, "detail": str(exc)[:400]}

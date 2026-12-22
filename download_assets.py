@@ -368,9 +368,8 @@ def main() -> int:
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if args.commit:
-        with ml.flock():
-            res = ml.commit_push(f"refresh assets: +{downloaded} downloaded, {moved} renamed, "
-                                 f"{trashed} trashed")
+        res = ml.commit_push(f"refresh assets: +{downloaded} downloaded, {moved} renamed, "
+                             f"{trashed} trashed")
         log.info("commit: %s", res)
     return 1 if failed else 0
 

@@ -399,9 +399,11 @@ def choose(song: dict, results: list[dict]) -> dict | None:
 
 
 def atomic_write_json(path: Path, data) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    if path.resolve() == ml.MASTER.resolve():
+        with ml.flock():
+            ml._write_json(path, data)
+    else:
+        ml._write_json(path, data)
 
 
 def load_songs(path: Path) -> tuple[list[dict], dict | None]:

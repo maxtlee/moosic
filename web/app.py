@@ -59,6 +59,7 @@ FROZEN = bool(getattr(sys, "frozen", False))
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent))
 import musiclib as ml  # noqa: E402
+import auto_commit  # noqa: E402
 try:  # optional: iTunes-backed auto-categorization for new songs
     import genre_lookup  # noqa: E402
 except Exception:  # pragma: no cover - keep the app usable without it
@@ -309,6 +310,16 @@ class VolumeInput(BaseModel):
     auto: bool = False  # re-measure from the audio file
 
 
+class TagsInput(BaseModel):
+    tags: list[str] = Field(default_factory=list)  # full replacement set
+    expected_tags: list[str] | None = Field(default=None, max_length=ml.MAX_TAGS_PER_SONG)
+
+
+class BulkTagsInput(BaseModel):
+    tag: str
+    song_ids: list[str] = Field(max_length=MAX_MASTER_SONGS)
+
+
 class SuggestionInput(BaseModel):
     kind: Literal["bug", "suggestion", "todo"] = "suggestion"  # "todo" = legacy alias
     text: str = Field(min_length=1, max_length=MAX_SUGGESTION_TEXT)
@@ -329,7 +340,7 @@ class SuggestionVote(BaseModel):
 # helpers
 # --------------------------------------------------------------------------- #
 def slim(song: dict, ratings: dict | None = None,
-         gains: dict | None = None) -> dict:
+         gains: dict | None = None, tags: dict | None = None) -> dict:
     cf = ml.cover_file(song)
     return {
         "id": song.get("id", ""),
@@ -344,6 +355,7 @@ def slim(song: dict, ratings: dict | None = None,
         "has_cover": bool(cf and cf.is_file()),
         "rating": (ratings or {}).get(song.get("id")),
         "gain_db": (gains or {}).get(song.get("id")),
+        "tags": (tags or {}).get(song.get("id"), []),
     }
 
 
@@ -413,8 +425,9 @@ def get_library() -> dict:
     songs = ml.load_master().get("songs", [])
     ratings = ml.load_ratings()
     gains = ml.load_gains()
+    tags = ml.load_tags()
     return {"count": len(songs), "genres": genres_of(songs),
-            "songs": [slim(s, ratings, gains) for s in songs]}
+            "songs": [slim(s, ratings, gains, tags) for s in songs]}
 
 
 @app.get("/api/albums")
@@ -599,10 +612,11 @@ def get_playlist(slug: str) -> dict:
     master = ml.load_master()
     ratings = ml.load_ratings()
     gains = ml.load_gains()
+    tags = ml.load_tags()
     songs = []
     for sid in pl.get("songs", []):
         song = ml.song_by_id(master, sid)
-        songs.append(slim(song, ratings, gains) if song else {"id": sid, "missing": True})
+        songs.append(slim(song, ratings, gains, tags) if song else {"id": sid, "missing": True})
     pl["songs"] = songs
     return pl
 
@@ -640,6 +654,7 @@ def status() -> dict:
     st = ml.git_status()
     st["commit_cooldown"] = round(commit_cooldown(), 1)
     st["commit_interval"] = COMMIT_INTERVAL
+    st["auto_commit"] = auto_commit.status()
     return st
 
 
@@ -893,7 +908,7 @@ def create_song(body: SongInput, request: Request) -> dict:
         songs.append(song)
         master["songs"] = songs
         ml.save_master(master)
-    return slim(song, ml.load_ratings(), ml.load_gains())
+    return slim(song, ml.load_ratings(), ml.load_gains(), ml.load_tags())
 
 
 @app.patch("/api/songs/{sid}")
@@ -929,7 +944,7 @@ def update_song(sid: str, body: SongPatch, request: Request) -> dict:
                     pl_slug = pl.pop("slug")
                     pl["songs"] = [new_id if x == sid else x for x in pl["songs"]]
                     ml.save_playlist(pl_slug, pl)
-            # Ratings and gains are keyed by song id too; keep them attached
+            # Ratings, gains and tags are keyed by song id too; keep them attached
             # instead of orphaning them under the old id.
             ratings = ml.load_ratings()
             if sid in ratings:
@@ -939,9 +954,13 @@ def update_song(sid: str, body: SongPatch, request: Request) -> dict:
             if sid in gains:
                 gains[new_id] = gains.pop(sid)
                 ml.save_gains(gains)
+            tags = ml.load_tags()
+            if sid in tags:
+                tags[new_id] = tags.pop(sid)
+                ml.save_tags(tags)
             song["id"] = new_id
         ml.save_master(master)
-    return slim(song, ml.load_ratings(), ml.load_gains())
+    return slim(song, ml.load_ratings(), ml.load_gains(), ml.load_tags())
 
 
 @app.delete("/api/songs/{sid}")
@@ -962,6 +981,10 @@ def remove_song(sid: str, request: Request) -> dict:
         if sid in gains:
             gains.pop(sid)
             ml.save_gains(gains)
+        tags = ml.load_tags()
+        if sid in tags:
+            tags.pop(sid)
+            ml.save_tags(tags)
         for pl in ml.list_playlists():
             if sid in pl.get("songs", []):
                 pl_slug = pl.pop("slug")
@@ -1016,6 +1039,89 @@ def set_volume(sid: str, body: VolumeInput, request: Request) -> dict:
             gains[sid] = round(body.gain_db, 2)
         ml.save_gains(gains)
     return {"id": sid, "gain_db": gains.get(sid)}
+
+
+@app.put("/api/tags/{sid}")
+def set_tags(sid: str, body: TagsInput, request: Request) -> dict:
+    """Replace a song's free-form tags."""
+    enforce_write(request)
+    if len(body.tags) > 64:
+        raise HTTPException(status_code=400, detail="too many tags")
+    wanted = ml.normalize_tags(body.tags)
+    with ml.flock():
+        if (wanted or body.expected_tags is not None) and ml.song_by_id(ml.load_master(), sid) is None:
+            raise HTTPException(status_code=404, detail="song not found")
+        tags = ml.load_tags()
+        if body.expected_tags is not None and set(tags.get(sid, [])) != set(ml.normalize_tags(body.expected_tags)):
+            raise HTTPException(status_code=409, detail="This song's tags changed. Close and reopen the editor to reload them.")
+        if wanted:
+            tags[sid] = wanted
+        else:
+            tags.pop(sid, None)
+        ml.save_tags(tags)
+    return {"id": sid, "tags": tags.get(sid, [])}
+
+
+@app.post("/api/tags/bulk")
+def add_bulk_tag(body: BulkTagsInput, request: Request) -> dict:
+    """Add a tag to each selected song that has room for it."""
+    enforce_write(request)
+    wanted = ml.clean_tag(body.tag)
+    # Compare against the form that survives save/load normalization.
+    while (cleaned := ml.clean_tag(wanted)) != wanted:
+        wanted = cleaned
+    if not wanted:
+        raise HTTPException(status_code=400, detail="invalid tag")
+    song_ids = set(body.song_ids)
+    if any(not ml.TAG_SONG_ID.fullmatch(sid) for sid in song_ids):
+        raise HTTPException(status_code=400, detail="invalid song id")
+
+    updated = already_tagged = missing = at_limit = 0
+    with ml.flock():
+        known_ids = {song.get("id") for song in ml.load_master().get("songs", [])}
+        tags = ml.load_tags()
+        for sid in song_ids:
+            if sid not in known_ids:
+                missing += 1
+                continue
+            values = tags.get(sid, [])
+            if wanted in values:
+                already_tagged += 1
+            elif len(values) >= ml.MAX_TAGS_PER_SONG:
+                at_limit += 1
+            else:
+                tags[sid] = [*values, wanted]
+                updated += 1
+        if updated:
+            ml.save_tags(tags)
+    return {"updated": updated, "already_tagged": already_tagged,
+            "missing": missing, "at_limit": at_limit}
+
+
+@app.delete("/api/tags")
+@app.delete("/api/tags/{tag}", include_in_schema=False)
+def delete_tag(tag: str, request: Request) -> dict:
+    """Remove a tag from every song that carries it."""
+    enforce_write(request)
+    wanted = ml.clean_tag(tag)
+    if not wanted:
+        raise HTTPException(status_code=400, detail="invalid tag")
+    with ml.flock():
+        tags = ml.load_tags()
+        changed = 0
+        for sid in list(tags):
+            values = tags[sid]
+            if wanted not in values:
+                continue
+            rest = [value for value in values if value != wanted]
+            if rest:
+                tags[sid] = rest
+            else:
+                tags.pop(sid)
+            changed += 1
+        if changed:
+            ml.save_tags(tags)
+    return {"tag": wanted, "songs": changed}
 
 
 def _valid_client_id(value: str) -> bool:
@@ -1395,7 +1501,7 @@ def replace_match(sid: str, request: Request) -> dict:
         fresh = ml.song_by_id(ml.load_master(), sid)
         if fresh is None:
             raise HTTPException(status_code=404, detail="song was deleted during replacement")
-        return {"song": slim(fresh, ml.load_ratings(), ml.load_gains()), "match": best,
+        return {"song": slim(fresh, ml.load_ratings(), ml.load_gains(), ml.load_tags()), "match": best,
                 "download": summary, "quota": quota_state()}
     finally:
         _download_lock.release()
@@ -1405,15 +1511,14 @@ def replace_match(sid: str, request: Request) -> dict:
 def commit(body: CommitInput, request: Request) -> JSONResponse:
     global _commit_last
     enforce_write(request)
-    wait = commit_cooldown()
-    if wait > 0:
-        raise HTTPException(status_code=429, detail=f"commit cooling down for {wait:.0f}s",
-                            headers={"Retry-After": str(int(wait) + 1)})
     with _commit_lock:
+        wait = max(0.0, COMMIT_INTERVAL - (time.monotonic() - _commit_last))
+        if wait > 0:
+            raise HTTPException(status_code=429, detail=f"commit cooling down for {wait:.0f}s",
+                                headers={"Retry-After": str(int(wait) + 1)})
         _commit_last = time.monotonic()
     message = body.message.strip() or f"web edit by {client_ip(request)}"
-    with ml.flock():
-        result = ml.commit_push(message, push=True)
+    result = ml.commit_push(message, push=True)
     return JSONResponse({**result, "message": message, "status": ml.git_status()})
 
 
@@ -1498,7 +1603,7 @@ def admin_add(body: AddSongInput, request: Request) -> dict:
         # The downloader merged asset/duration into master; return the fresh
         # entry rather than the pre-download snapshot (which had duration None).
         fresh = ml.song_by_id(ml.load_master(), sid) or song
-        return {"song": slim(fresh, ml.load_ratings(), ml.load_gains()),
+        return {"song": slim(fresh, ml.load_ratings(), ml.load_gains(), ml.load_tags()),
                 "download": summary, "quota": quota_state(), "log": log_tail}
     finally:
         _download_lock.release()

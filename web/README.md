@@ -37,6 +37,7 @@ Config (environment, or `.env`):
 | `MOOSIC_ROOT_PATH` | *(empty)* | URL prefix to strip (e.g. `/music`) |
 | `MOOSIC_WRITE_RPM` | `40` | per-client write requests/minute |
 | `MOOSIC_COMMIT_INTERVAL` | `60` | global seconds between commits |
+| `MOOSIC_AUTOCOMMIT` | `0` | opt in to automatic Git checkpoints after 30 idle minutes (requires the timer below) |
 | `MOOSIC_DOWNLOAD_LIMIT` | `20` | max song downloads per window |
 | `MOOSIC_DOWNLOAD_WINDOW` | `1800` | download window in seconds (30 min) |
 | `MOOSIC_SEARCH_RPM` | `20` | max YouTube searches/minute per client |
@@ -54,7 +55,7 @@ Reads
 - `GET /api/download/{song_id}` → the MP3 as an attachment with a friendly filename
 - `GET /api/export?scope=album|playlist|library&id=…` → ZIP of tagged MP3s + `.m3u`
 - `GET /manifest.webmanifest` · `GET /sw.js` → PWA manifest and service worker
-- `GET /api/status` → git state (`dirty`, `ahead/behind`, `last_commit`) + commit cooldown
+- `GET /api/status` → git state, commit cooldown, and `auto_commit` (`enabled`, `eligible_at` in Unix seconds or null, `last_error`, `push_pending`)
 - `GET /api/suggestions?client_id=…` → threaded bugs/suggestions with replies and vote counts
 - `GET /api/health`
 
@@ -68,6 +69,9 @@ Writes (public, rate-limited)
 - `PUT /api/volume/{song_id}` → set/clear a manual per-song gain
   (`{"gain_db": -4.5}` / `{"gain_db": null}`) or re-measure it with
   `{"auto": true}`
+- `PUT /api/tags/{song_id}` → replace that song's tags (`{"tags": ["study"]}`); optionally pass `expected_tags` to detect concurrent edits
+- `DELETE /api/tags?tag=study` → remove the tag from every song
+- `POST /api/tags/bulk` → add one tag to up to 5,000 song IDs (`{"tag": "study", "song_ids": [...]}`); returns `updated`, `already_tagged`, `missing`, and `at_limit` counts
 - `POST /api/suggestions` → post `{kind: "bug"|"suggestion", text, author?}` or a reply (`parent_id`; `"todo"` is accepted as a legacy alias for `"bug"`)
 - `PATCH /api/suggestions/{id}` → `{done: true|false}`; applies to the **whole thread**
 - `POST /api/suggestions/{id}/vote` → `{value: 1|-1|0, client_id}` (one anonymous vote per client)
@@ -120,6 +124,37 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 scripts/run.sh              # http://127.0.0.1:8740
 scripts/install-service.sh  # boot service + restart
 ```
+
+## Idle auto-commit (optional)
+
+Use **Commit now** for a manual checkpoint. To enable unattended checkpoints,
+set `MOOSIC_AUTOCOMMIT=1` in `web/.env`, then run
+`scripts/install-service.sh --with-auto-commit` from `web/`. The timer checks
+about once per minute; the first observation of a changed set of files starts
+a fresh 30-minute idle window. Disable with `MOOSIC_AUTOCOMMIT=0` or
+`sudo systemctl disable --now moosic-auto-commit.timer`. Check the worker with
+`journalctl -u moosic-auto-commit.service`. For non-systemd installs, you can
+schedule `bash web/scripts/run-auto-commit.sh` yourself. `python3 auto_commit.py`
+without `--execute` only reports status.
+
+Use a dedicated `MOOSIC_DATA` Git checkout at its root with a branch tracking
+the intended remote. Keep `.locks/` ignored; it contains the persisted timer
+state and locks, not library data. The timer only stages the master list,
+ratings, gains, tags, rejected links, suggestions and valid playlist JSON
+files—not audio, config, or other dirty files. It ignores outside edits when
+measuring library inactivity. It won't commit with anything already staged,
+during a Git operation, or while local HEAD differs from the known upstream.
+Don't run external `git add`/commits concurrently with this timer. If a push
+fails, the next run retries the same checkpoint; it will not pull, rebase, or
+force-push. If a retry is blocked by divergence, inspect and sync manually.
+
+## Library browsing
+
+The Moosic logo opens All Songs. The cover mosaic varies tile size by rating;
+switch to **List** for the original rows. **Tag shown songs** applies a tag to
+the current filtered result set after confirmation. Open **Queue** for Up Next
+or browser-local listening History. **More** in the sidebar contains Albums
+and Admin.
 
 ## Admin panel
 

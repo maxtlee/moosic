@@ -6,6 +6,11 @@
 # is handled by Tailscale Funnel (see ../README.md).
 set -euo pipefail
 
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --with-auto-commit ) ]]; then
+  printf 'Usage: %s [--with-auto-commit]\n' "$0" >&2
+  exit 2
+fi
+WITH_AUTO_COMMIT=${1:-}
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 USER_NAME="$(id -un)"
 HOME_DIR="${HOME}"
@@ -35,9 +40,42 @@ Environment=MOOSIC_ROOT_PATH=/music
 WantedBy=multi-user.target
 EOF
 
+if [[ -n "$WITH_AUTO_COMMIT" ]]; then
+  sudo tee /etc/systemd/system/moosic-auto-commit.service >/dev/null <<EOF
+[Unit]
+Description=Checkpoint idle Moosic library edits
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=${USER_NAME}
+Group=${USER_NAME}
+WorkingDirectory=${REPO}
+Environment=HOME=${HOME_DIR}
+Environment=MOOSIC_DATA=${HOME_DIR}/Projects/Music
+ExecStart=/bin/bash "${REPO}/scripts/run-auto-commit.sh"
+EOF
+  sudo tee /etc/systemd/system/moosic-auto-commit.timer >/dev/null <<'EOF'
+[Unit]
+Description=Check for idle Moosic library edits each minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+fi
+
 sudo systemctl daemon-reload
 sudo systemctl enable moosic.service
 sudo systemctl restart moosic.service
+if [[ -n "$WITH_AUTO_COMMIT" ]]; then
+  sudo systemctl enable --now moosic-auto-commit.timer
+fi
 echo "installed ${UNIT}"
 echo "  user  : ${USER_NAME}"
 echo "  repo  : ${REPO}"

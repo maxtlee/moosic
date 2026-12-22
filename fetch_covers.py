@@ -408,8 +408,7 @@ def main() -> int:
     log.info("done: added=%d skipped=%d failed=%d applied=%d",
              ok, skipped, failed, applied)
     if args.commit:
-        with ml.flock():
-            res = ml.commit_push(f"covers: {ok} added ({skipped} already present)")
+        res = ml.commit_push(f"covers: {ok} added ({skipped} already present)")
         log.info("commit: %s", res)
     return 0
 
