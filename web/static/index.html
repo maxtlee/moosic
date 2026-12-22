@@ -13,7 +13,7 @@
   <link rel="icon" type="image/gif" href="favicon.gif?v=20261106b">
   <link rel="apple-touch-icon" href="apple-touch-icon.png?v=20261106b">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="static/style.css?v=20261222-library">
+  <link rel="stylesheet" href="static/style.css?v=20261222-queue">
 </head>
 <body>
   <div class="layout">
@@ -286,21 +286,12 @@
         <h3>Queue</h3>
         <button id="queue-close" class="mini-btn" type="button" title="Close queue" aria-label="Close queue">✕</button>
       </div>
-      <div class="queue-tabs" role="tablist" aria-label="Queue views">
-        <button id="queue-up-next-tab" class="btn" type="button" role="tab" aria-controls="queue-up-next" aria-selected="true">Up Next</button>
-        <button id="queue-history-tab" class="btn" type="button" role="tab" aria-controls="queue-history" aria-selected="false" tabindex="-1">History</button>
-      </div>
-      <div class="queue-tab-panel" id="queue-up-next" role="tabpanel" aria-labelledby="queue-up-next-tab">
-        <p class="muted" id="queue-sub">—</p>
+      <div class="queue-actions">
+        <button id="queue-jump" class="btn" type="button" aria-label="Jump to now playing">Now playing</button>
         <button id="queue-clear" class="btn" type="button">Clear queue</button>
-        <div id="queue-list" class="queue-list"></div>
-      </div>
-      <div class="queue-tab-panel" id="queue-history" role="tabpanel" aria-labelledby="queue-history-tab" hidden>
-        <p class="muted" id="history-sub">—</p>
         <button id="history-clear" class="btn" type="button">Clear history</button>
-        <div id="history-list" class="queue-list"></div>
-        <p class="hint" id="history-empty" hidden>No listening history yet.</p>
       </div>
+      <div id="queue-list" class="queue-list" role="region" aria-label="Playback timeline" tabindex="0"></div>
     </aside>
 
     <footer class="player" id="player">
@@ -397,6 +388,6 @@
 
   <div id="toasts" class="toasts" role="status" aria-atomic="false"></div>
   <audio id="audio" preload="metadata"></audio>
-  <script src="static/app.js?v=20261222-library"></script>
+  <script src="static/app.js?v=20261222-queue"></script>
 </body>
 </html>

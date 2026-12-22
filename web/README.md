@@ -152,9 +152,8 @@ force-push. If a retry is blocked by divergence, inspect and sync manually.
 
 The Moosic logo opens All Songs. The cover mosaic varies tile size by rating;
 switch to **List** for the original rows. **Tag shown songs** applies a tag to
-the current filtered result set after confirmation. Open **Queue** for Up Next
-or browser-local listening History. **More** in the sidebar contains Albums
-and Admin.
+the current filtered result set after confirmation. Open **Queue** for the
+playback timeline. **More** in the sidebar contains Albums and Admin.
 
 ## Admin panel
 
@@ -345,12 +344,13 @@ view — and a full listening history keeps back/next exact inverses.
   offline, Edit details, Wrong match — replace, and Delete. The browser's
   native context menu is suppressed site-wide (except inside text fields, so
   paste still works).
-- **Queue sidebar:** toggle the **Queue** nav item (or ✕) to manage playback
-  while you keep browsing. It shows the current track, the **Queue** (explicit
-  up-next list) and an **Autoplay** preview. **Play next** prepends to the
-  queue, **Add to queue** appends, and ✕ removes an item. *Clear queue* empties
-  both layers but keeps the current track playing. On mobile it becomes a
-  right-hand drawer.
+- **Queue sidebar:** open **Queue** in the top bar to manage playback while
+  browsing. The double-height current track starts about 30% down the screen.
+  Scroll up for **History** (most recent just above the current track) or down
+  for **Queued** songs followed by **Autoplay**. Select **Now playing** to jump
+  back to the current track. **Play next** prepends to the queue, **Add to queue**
+  appends, and ✕ removes an item. **Clear queue** empties both upcoming layers
+  without interrupting the current track. On mobile this is a right-hand drawer.
 - **Playlists:** the playlist header has **＋ Add songs** (search your library
   and select without scrolling the whole list), **＋ Queue** (append the whole
   playlist to the explicit queue), **⤨ Shuffle queue** (append it in a fresh
@@ -358,9 +358,9 @@ view — and a full listening history keeps back/next exact inverses.
   from that playlist, even if the song was already queued from another view.
   The same four list actions (**Play**, **Shuffle**, **Queue**, **Shuffle
   queue**) are available on *All songs*, genre, album and filtered views.
-- **History:** the **History** nav page shows recently played songs (newest
-  first, deduplicated, capped at 200) with a *Clear history* button. It lives in
-  `localStorage`, so it is per-browser and never enters the data repo.
+- **History:** Moosic keeps up to 200 plays, including repeats. **Clear history**
+  removes them without changing the queue. History lives in `localStorage`, so
+  it is per-browser and never enters the data repo.
 - **Shuffle** cycles **off → shuffle → smart shuffle** (the button shows ⤨ / ✨).
   Both modes build a stable autoplay order up front; toggling modes re-orders
   only the unplayed autoplay tail and refreshes the queue sidebar immediately.

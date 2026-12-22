@@ -60,7 +60,6 @@ const state = {
   // Playback is split into an explicit queue (user-added, played first) and an
   // autoplay order built from the view playback started from.
   queue: [],          // explicit queue (ids): front = "play next", back = "add to queue"
-  queueTab: "up-next",
   auto: [],           // autoplay order (ids) for the current context
   autoPos: -1,        // index in auto of the current autoplay track
   currentSource: "auto", // "auto" | "explicit"
@@ -1114,55 +1113,6 @@ async function toggleSuggestionDone(node) {
   }
 }
 
-/* ----------------------------- play history ------------------------ */
-// Unique ids in play order, used as the autoplay context when starting from a
-// history row. The page itself keeps every play (including repeats), so this
-// only dedupes the context — not what is shown.
-function historyContextIds(entries) {
-  const ids = [];
-  const seen = new Set();
-  for (const h of entries) {
-    if (seen.has(h.id)) continue;
-    seen.add(h.id);
-    ids.push(h.id);
-  }
-  return ids;
-}
-
-function renderHistory() {
-  const list = $("#history-list");
-  if (!list) return;
-  if (list.contains(document.activeElement)) $("#queue-history-tab").focus({ preventScroll: true });
-  list.replaceChildren();
-  // Keep one row per play so playing a song twice shows twice (the old code
-  // deduped by id and silently dropped the earlier play).
-  const entries = state.history.filter((h) => state.index.has(h.id));
-  const contextIds = historyContextIds(entries);
-  $("#history-sub").textContent = entries.length
-    ? `${entries.length} play${entries.length === 1 ? "" : "s"} · newest first`
-    : "Nothing played yet.";
-  $("#history-empty").hidden = entries.length !== 0;
-  $("#history-clear").disabled = entries.length === 0;
-  const frag = document.createDocumentFragment();
-  for (const entry of entries) {
-    const song = songById(entry.id);
-    const row = queueRow(song, { onPlay: () => play(entry.id, contextIds) });
-    const q = miniBtn("＋", "Add to queue", () => enqueue(entry.id, false));
-    q.setAttribute("aria-label", `Add ${song.title} to queue`);
-    row.appendChild(q);
-    frag.appendChild(row);
-  }
-  list.appendChild(frag);
-}
-
-function clearHistory() {
-  state.history = [];
-  savePlayHistory();
-  renderHistory();
-  $("#queue-history-tab").focus();
-  toast("History cleared");
-}
-
 function setView(type, value = "") {
   closeDrawer();
   state.viewType = type;
@@ -1605,7 +1555,6 @@ function recordPlayed(id) {
   state.history.unshift(entry);
   if (state.history.length > HISTORY_LIMIT) state.history.length = HISTORY_LIMIT;
   savePlayHistory();
-  if (queuePanelOpen() && state.queueTab === "history") renderHistory();
 }
 
 /* A Web Audio gain node lets us boost quiet tracks (audio.volume is capped at
@@ -1901,14 +1850,26 @@ function clearQueue() {
   state.autoPos = state.auto.length ? 0 : -1;
   state.context = state.auto.slice();
   renderQueue();
-  $("#queue-up-next-tab").focus();
+  $("#queue-list").focus({ preventScroll: true });
   toast(hadQueue ? "Queue cleared" : "Autoplay cleared");
+}
+
+function clearHistory() {
+  state.history = [];
+  savePlayHistory();
+  renderQueue();
+  $("#queue-list").focus({ preventScroll: true });
+  toast("History cleared");
 }
 
 function queueRow(song, { current = false, removeIndex, autoIndex, onPlay } = {}) {
   const row = document.createElement("div");
   row.className = "queue-item" + (current ? " current" : "");
   row.dataset.songId = song.id;
+  if (current) {
+    row.id = "queue-current";
+    row.setAttribute("aria-current", "true");
+  }
   const art = artEl(song, "q-art");
   art.setAttribute("aria-hidden", "true");
   const playable = !current && (onPlay || removeIndex !== undefined || autoIndex !== undefined);
@@ -1922,13 +1883,15 @@ function queueRow(song, { current = false, removeIndex, autoIndex, onPlay } = {}
   const a = document.createElement("span"); a.className = "muted"; a.textContent = song.artist || "";
   const text = document.createElement("span");
   text.className = "q-copy";
+  if (current) {
+    const label = document.createElement("span");
+    label.className = "q-current-label";
+    label.textContent = "Now playing";
+    text.appendChild(label);
+  }
   text.append(t, a);
   main.append(art, text);
   row.appendChild(main);
-  if (current) {
-    const b = document.createElement("span"); b.className = "badge best"; b.textContent = "Now playing";
-    row.appendChild(b);
-  }
   if (removeIndex !== undefined) {
     const rm = document.createElement("button");
     rm.className = "mini-btn";
@@ -1958,77 +1921,97 @@ function queueRow(song, { current = false, removeIndex, autoIndex, onPlay } = {}
 }
 
 function queueGroup(text) {
-  const p = document.createElement("p");
-  p.className = "queue-group";
-  p.textContent = text;
-  return p;
+  const heading = document.createElement("h4");
+  heading.className = "queue-group";
+  heading.textContent = text;
+  return heading;
 }
 
-function renderQueue() {
-  if (state.queueTab !== "up-next") return;
+let queueNowScrollTop = 0;
+
+function queueScrollOffset() {
+  return $("#queue-current") ? $("#queue-list").scrollTop - queueNowScrollTop : 0;
+}
+
+function positionQueueTimeline(offset = 0) {
   const list = $("#queue-list");
-  if (!list) return;
+  const current = $("#queue-current");
+  if (!current || !list.clientHeight) return;
+  const top = list.getBoundingClientRect().top;
+  const halfRow = current.offsetHeight / 2;
+  // Center the row 30% down the screen, clamped to the visible timeline.
+  const target = Math.max(halfRow, Math.min(list.clientHeight - halfRow, window.innerHeight * 0.3 - top));
+  // Short histories/queues need some space above/below the row to reach the
+  // anchor. Long lists already provide that space, so they get no extra gap.
+  $("#queue-past").style.minHeight = `${target - halfRow}px`;
+  $("#queue-future").style.minHeight = `${Math.max(0, list.clientHeight - target - halfRow)}px`;
+  queueNowScrollTop = current.getBoundingClientRect().top - top + list.scrollTop + halfRow - target;
+  list.scrollTop = queueNowScrollTop + offset;
+}
+
+function renderQueue({ recenter = false } = {}) {
+  const list = $("#queue-list");
+  const offset = recenter ? 0 : queueScrollOffset();
   const hadRowFocus = list.contains(document.activeElement);
-  list.replaceChildren();
-  const queued = state.queue.length;
-  const upcoming = Math.max(0, state.auto.length - state.autoPos - 1);
   const current = state.currentId ? songById(state.currentId) : null;
-  $("#queue-sub").textContent = queued || upcoming || current
-    ? `${queued} queued · ${upcoming} up next in autoplay`
-    : "Nothing queued.";
-  $("#queue-clear").disabled = !queued && !upcoming;
-  if (hadRowFocus) $("#queue-up-next-tab").focus({ preventScroll: true });
+  const past = document.createElement("div");
+  past.id = "queue-past";
+  past.className = "queue-rows";
+  const future = document.createElement("div");
+  future.id = "queue-future";
+  future.className = "queue-rows";
 
-  if (!current && !queued && !upcoming) {
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = "Play something, or use “Play next” / “Add to queue” on a song.";
-    list.appendChild(p);
-    return;
+  // Only the latest play moves into Now Playing. Older repeats stay in the
+  // timeline. Keep the existing newest-first autoplay context when replaying.
+  const history = state.history.slice(state.history[0]?.id === current?.id ? 1 : 0)
+    .filter((entry) => songById(entry.id));
+  const historyContext = [...new Set(state.history.map((entry) => entry.id).filter(songById))];
+  if (history.length) past.appendChild(queueGroup("History"));
+  for (const { id } of history.reverse()) {
+    const song = songById(id);
+    const row = queueRow(song, { onPlay: () => play(id, historyContext) });
+    const q = miniBtn("＋", "Add to queue", () => enqueue(id, false));
+    q.setAttribute("aria-label", `Add ${song.title} to queue`);
+    row.appendChild(q);
+    past.appendChild(row);
   }
+
+  state.queue.forEach((id, i) => {
+    const song = songById(id);
+    if (!song) return;
+    if (!future.firstChild) future.appendChild(queueGroup("Queued"));
+    future.appendChild(queueRow(song, { removeIndex: i }));
+  });
+  const label = state.shuffle === "smart" ? "Autoplay · smart shuffle"
+    : state.shuffle === "on" ? "Autoplay · shuffle" : "Autoplay";
+  let hasAutoplay = false;
+  for (let i = state.autoPos + 1; i < state.auto.length; i++) {
+    const song = songById(state.auto[i]);
+    if (!song) continue;
+    if (!hasAutoplay) future.appendChild(queueGroup(label));
+    hasAutoplay = true;
+    future.appendChild(queueRow(song, { autoIndex: i }));
+  }
+
+  list.replaceChildren(past);
   if (current) list.appendChild(queueRow(current, { current: true }));
+  list.appendChild(future);
+  if (!past.firstChild && !current && !future.firstChild) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "Play something, or use “Play next” / “Add to queue” on a song.";
+    list.appendChild(empty);
+  }
 
-  if (queued) {
-    list.appendChild(queueGroup("Queue"));
-    state.queue.forEach((id, i) => {
-      const s = songById(id);
-      if (s) list.appendChild(queueRow(s, { removeIndex: i }));
-    });
-  }
-  if (upcoming) {
-    const label = state.shuffle === "smart" ? "Autoplay · smart shuffle"
-      : state.shuffle === "on" ? "Autoplay · shuffle" : "Autoplay";
-    list.appendChild(queueGroup(label));
-    const start = state.autoPos + 1;
-    const end = Math.min(state.auto.length, start + 10);
-    for (let i = start; i < end; i++) {
-      const s = songById(state.auto[i]);
-      if (s) list.appendChild(queueRow(s, { autoIndex: i }));
-    }
-    if (end < state.auto.length) {
-      const more = document.createElement("p");
-      more.className = "hint queue-more";
-      more.textContent = `… ${state.auto.length - end} more in autoplay`;
-      list.appendChild(more);
-    }
-  }
+  $("#queue-jump").disabled = !current;
+  $("#history-clear").disabled = !state.history.length;
+  $("#queue-clear").disabled = !state.queue.length && state.autoPos + 1 >= state.auto.length;
+  if (hadRowFocus) list.focus({ preventScroll: true });
+  positionQueueTimeline(offset);
 }
 
 function queuePanelOpen() {
   return !$("#queue-panel").hidden;
-}
-function selectQueueTab(tab, focus = false) {
-  state.queueTab = tab;
-  for (const name of ["up-next", "history"]) {
-    const active = name === tab;
-    const button = $(`#queue-${name}-tab`);
-    button.setAttribute("aria-selected", String(active));
-    button.tabIndex = active ? 0 : -1;
-    $(`#queue-${name}`).hidden = !active;
-    if (active && focus) button.focus({ preventScroll: true });
-  }
-  if (tab === "up-next") renderQueue();
-  else renderHistory();
 }
 function setQueuePanel(open) {
   const button = $("#queue-toggle");
@@ -2037,8 +2020,10 @@ function setQueuePanel(open) {
   panel.hidden = !open;
   document.querySelector(".layout").classList.toggle("queue-open", open);
   button.setAttribute("aria-expanded", String(open));
-  if (open) selectQueueTab(state.queueTab, true);
-  else button.focus({ preventScroll: true });
+  if (open) {
+    renderQueue({ recenter: true });
+    $("#queue-list").focus({ preventScroll: true });
+  } else button.focus({ preventScroll: true });
 }
 
 /* --------------------------- playlist ops --------------------------- */
@@ -2832,10 +2817,7 @@ async function reloadLibrary() {
   indexTags();
   if (!$("#filter-panel").hidden) renderFilters();
   apply();
-  if (queuePanelOpen()) {
-    if (state.queueTab === "history") renderHistory();
-    else renderQueue();
-  }
+  if (queuePanelOpen()) renderQueue();
 }
 
 async function reloadPlaylists() {
@@ -2923,17 +2905,13 @@ $("#history-clear").onclick = clearHistory;
 $("#queue-clear").onclick = clearQueue;
 $("#queue-close").onclick = () => setQueuePanel(false);
 $("#queue-toggle").onclick = () => setQueuePanel(!queuePanelOpen());
-for (const tab of ["up-next", "history"]) {
-  const button = $(`#queue-${tab}-tab`);
-  button.onclick = () => selectQueueTab(tab);
-  button.onkeydown = (e) => {
-    const target = e.key === "Home" ? "up-next" : e.key === "End" ? "history"
-      : ["ArrowLeft", "ArrowRight"].includes(e.key) ? (tab === "history" ? "up-next" : "history") : null;
-    if (!target) return;
-    e.preventDefault();
-    selectQueueTab(target, true);
-  };
-}
+$("#queue-jump").onclick = () => {
+  positionQueueTimeline();
+  $("#queue-list").focus({ preventScroll: true });
+};
+new ResizeObserver(() => {
+  if (queuePanelOpen()) positionQueueTimeline(queueScrollOffset());
+}).observe($("#queue-list"));
 $("#add-song").onclick = addSong;
 $("#commit").onclick = doCommit;
 $("#refresh-assets").onclick = doRefresh;

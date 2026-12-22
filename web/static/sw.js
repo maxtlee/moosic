@@ -6,7 +6,7 @@
  *   requests are served as 206 slices from that cache. Opportunistic caching
  *   only happens for full (non-Range) audio fetches. Capped at MAX_AUDIO.
  */
-const VERSION = "v12-library";
+const VERSION = "v14-queue";
 const SHELL = `moosic-shell-${VERSION}`;
 const STATIC_CACHE = `moosic-static-${VERSION}`;
 // Audio is a durable cache, independent of the app shell. Reuse GitHub's
@@ -24,7 +24,7 @@ const SHELL_URLS = [
   "favicon.gif", "favicon-32.png",
   "static/icon-192.png", "static/icon-512.png",
 ];
-const STATIC_URLS = ["static/style.css?v=20261222-library", "static/app.js?v=20261222-library"];
+const STATIC_URLS = ["static/style.css?v=20261222-queue", "static/app.js?v=20261222-queue"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
