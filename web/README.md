@@ -2,8 +2,8 @@
 
 A Spotify-like player and editor for the local Moosic library. FastAPI backend,
 one static page (vanilla JS/CSS), HTTP Range streaming. The **master list and
-playlists are editable from the web**, and a rate-limited **Commit** button
-versions every change in the private data repo.
+playlists are editable from the web**. An optional idle timer checkpoints
+changes in the private data repo.
 
 ```
 browser
@@ -114,7 +114,7 @@ the API returns `429` with `Retry-After`. Only one download runs at a time
 All writes are validated (lengths, slug regex, id existence), capped (500
 playlists, 2000 songs/playlist, 5000 master songs), guarded by a `flock`, and
 written atomically. Writes are stored immediately in the working tree; the
-Commit button makes them durable on GitHub.
+optional idle timer checkpoints eligible changes to GitHub.
 
 ## Running
 
@@ -127,8 +127,7 @@ scripts/install-service.sh  # boot service + restart
 
 ## Idle auto-commit (optional)
 
-Use **Commit now** for a manual checkpoint. To enable unattended checkpoints,
-set `MOOSIC_AUTOCOMMIT=1` in `web/.env`, then run
+To enable unattended checkpoints, set `MOOSIC_AUTOCOMMIT=1` in `web/.env`, then run
 `scripts/install-service.sh --with-auto-commit` from `web/`. The timer checks
 about once per minute; the first observation of a changed set of files starts
 a fresh 30-minute idle window. Disable with `MOOSIC_AUTOCOMMIT=0` or
@@ -150,8 +149,9 @@ force-push. If a retry is blocked by divergence, inspect and sync manually.
 
 ## Library browsing
 
-The Moosic logo opens All Songs. The cover mosaic varies tile size by rating;
-switch to **List** for the original rows. **Tag shown songs** applies a tag to
+The Moosic logo opens All Songs. The cover mosaic varies tile size by rating
+and starts in a new random order on each refresh. **Sort** sits beside
+**Filters**; switch to **List** for rows. **Tag shown songs** applies a tag to
 the current filtered result set after confirmation. Open **Queue** for the
 playback timeline. **More** in the sidebar contains Albums and Admin.
 
@@ -169,8 +169,8 @@ The **Admin** item in the sidebar is the "add music" workflow:
    - returns the song plus the download summary and updated quota.
 3. **Refresh assets now** runs the full reconciler (up to the remaining quota).
 
-Everything the admin panel does lands in the working tree; use the **Commit**
-button to version it. Searches are rate-limited separately (`MOOSIC_SEARCH_RPM`)
+Library changes from the admin panel land in the working tree. Searches are
+rate-limited separately (`MOOSIC_SEARCH_RPM`)
 so the YouTube Music API isn't hammered.
 
 ## Albums
@@ -269,9 +269,8 @@ measures each MP3 with ffmpeg's EBU R128 `loudnorm` filter and stores a gain in
 The **Bugs & Suggestions** nav page is a public forum-style board. Anyone can
 post a bug or suggestion, reply to it in a nested chain, and like/dislike any
 post.
-Posts live in `$MOOSIC_DATA/suggestions.json`, so they are versioned with the
-rest of the data and land in the working tree until the **Commit** button pushes
-them.
+Posts live in `$MOOSIC_DATA/suggestions.json`, alongside the other versioned
+library data.
 
 - `GET /api/suggestions?client_id=…` returns roots as a tree (`replies` nested),
   open threads first (most recent activity), then finished ones (most recently
@@ -317,8 +316,8 @@ The layout adapts at ≤820px:
 
 - The sidebar becomes a **slide-in drawer** (hamburger in the top bar) with all
   nav, playlists and genres, plus an overlay that closes on tap.
-- A compact top bar: hamburger, search, Commit; the Sort select wraps to a
-  second row, and the manual "＋ Song" button is dropped (Admin covers adds).
+- A compact top bar keeps the hamburger, Moosic logo, search and Queue.
+  **Sort** and **Filters** sit together in the library header.
 - Track rows become **cover + title/artist + rating + a ⋮ kebab**; the kebab
   opens a **bottom action sheet** (Play / Add to playlist / Edit / Delete, or
   move/remove inside a playlist) since hover-only controls don't work on touch.

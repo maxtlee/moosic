@@ -13,7 +13,7 @@
   <link rel="icon" type="image/gif" href="favicon.gif?v=20261106b">
   <link rel="apple-touch-icon" href="apple-touch-icon.png?v=20261106b">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="static/style.css?v=20261222-queue">
+  <link rel="stylesheet" href="static/style.css?v=20261222-mosaic-sort">
 </head>
 <body>
   <div class="layout">
@@ -65,21 +65,6 @@
                  autocomplete="off" spellcheck="false" aria-label="Search songs, artists, albums">
           <div id="search-drop" class="search-drop" hidden></div>
         </div>
-        <label class="sort">
-          <span class="sort-label">Sort</span>
-          <select id="sort">
-            <option value="rating">Rating (high → low)</option>
-            <option value="default">Playlist / album order</option>
-            <option value="title">Title</option>
-            <option value="artist">Artist</option>
-            <option value="genre">Genre</option>
-            <option value="duration">Duration</option>
-          </select>
-        </label>
-        <button id="add-song" class="btn" title="Add a song to the master list">＋ Song</button>
-        <button id="commit" class="btn btn-commit" title="Commit & push changes">
-          <span id="commit-label">Commit now</span>
-        </button>
         <button id="queue-toggle" class="btn queue-toggle" type="button" aria-expanded="false" aria-controls="queue-panel">Queue</button>
       </header>
 
@@ -94,8 +79,22 @@
         <div class="hero-side">
           <div class="hero-actions" id="hero-actions"></div>
           <div class="filter-menu">
-            <button id="filter-toggle" class="btn filter-toggle" type="button"
-                    aria-expanded="false" aria-controls="filter-panel">Filters ▾</button>
+            <div class="library-order-controls">
+              <label class="sort">
+                <span>Sort</span>
+                <select id="sort">
+                  <option value="random">Random</option>
+                  <option value="rating">Rating (high → low)</option>
+                  <option value="default">Playlist / album order</option>
+                  <option value="title">Title</option>
+                  <option value="artist">Artist</option>
+                  <option value="genre">Genre</option>
+                  <option value="duration">Duration</option>
+                </select>
+              </label>
+              <button id="filter-toggle" class="btn filter-toggle" type="button"
+                      aria-expanded="false" aria-controls="filter-panel">Filters ▾</button>
+            </div>
             <div class="filter-panel" id="filter-panel" hidden>
               <div class="filter-row">
                 <div class="filter-label">
@@ -388,6 +387,6 @@
 
   <div id="toasts" class="toasts" role="status" aria-atomic="false"></div>
   <audio id="audio" preload="metadata"></audio>
-  <script src="static/app.js?v=20261222-queue"></script>
+  <script src="static/app.js?v=20261222-mosaic-sort"></script>
 </body>
 </html>

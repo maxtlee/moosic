@@ -131,6 +131,7 @@ a { color: inherit; text-decoration: none; }
   background: var(--panel-2); border: 1px solid var(--line);
   border-radius: 8px; padding: 8px 10px; cursor: pointer;
 }
+.library-order-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 
 .hero { display: flex; align-items: flex-end; gap: 22px; padding: 22px 26px 8px; }
 .hero-art {
@@ -402,9 +403,6 @@ input[type="range"]::-moz-range-thumb {
 }
 .btn:hover { border-color: #4b4b55; background: #24252c; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn-commit { border-color: #2f7d4a; }
-.btn-commit.ready { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.btn-commit.cooling { color: var(--muted); }
 
 .side-head { display: flex; align-items: center; justify-content: space-between; margin: 0 0 8px 10px; }
 .side-head h3 { margin: 0; }
@@ -769,12 +767,8 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 5px; font-si
     background: var(--panel-2); border: 1px solid var(--line); color: var(--text); font-size: 18px;
   }
   .mobile-brand { display: flex; align-self: center; order: 2; padding: 4px; margin-right: auto; }
-  .btn-commit { order: 3; padding: 9px 12px; }
   .queue-toggle { order: 4; margin-left: 0; min-height: 40px; }
   .search-wrap { order: 5; flex: 1 1 150px; max-width: none; }
-  #add-song { display: none; }
-  .sort { order: 6; flex: 1 1 auto; display: flex; }
-  .sort select { flex: 1; }
 
   /* compact hero */
   .hero { flex-wrap: wrap; align-items: center; gap: 14px; padding: 14px 16px 4px; }

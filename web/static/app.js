@@ -37,7 +37,7 @@ const state = {
   suggestionsLoaded: false,
   suggestionsLoading: false,
   query: "",
-  sort: "rating",
+  sort: "random",
   // Genre selection starts with every option selected (and new genres join it
   // automatically). "invert" applies boolean NOT to that selection. Rating is an
   // inclusive 0–5★ range; unrated songs count as 0★.
@@ -69,9 +69,11 @@ const state = {
   shuffle: "off",
   repeat: "off",
   stopAfter: false,
-  status: null,
-  commitTimer: null,
 };
+
+// Generated in this page only: refresh for a new mosaic, but keep the relative
+// order of tiles while filtering, rating, or showing more songs.
+const randomSongRanks = new Map();
 
 function loadPlayHistory() {
   try {
@@ -1123,7 +1125,7 @@ function setView(type, value = "") {
   $("#main").scrollTop = 0;
 }
 
-// Every top-level page; the queue and its tabs live alongside them.
+// Every top-level page; the queue timeline lives alongside them.
 const VIEW_IDS = [
   "library-view", "search-view", "albums-view", "suggestions-view",
   "admin-panel",
@@ -1166,11 +1168,12 @@ function applyInner() {
     return;
   }
   showView("library-view");
-  // Library views default to rating order; playlists/albums keep their own order.
-  if (state.sort === "default" && state.viewType !== "playlist" && state.viewType !== "album") {
-    state.sort = "rating";
-    $("#sort").value = "rating";
-  }
+  // Library views default to random order; playlists/albums keep their own order.
+  const orderedView = state.viewType === "playlist" || state.viewType === "album";
+  if (state.sort === "default" && !orderedView) state.sort = "random";
+  const sortSelect = $("#sort");
+  sortSelect.querySelector('option[value="default"]').hidden = !orderedView;
+  sortSelect.value = state.sort;
   syncFilterUI();
   const q = state.query.trim().toLowerCase();
   let rows;
@@ -1208,9 +1211,14 @@ function applyInner() {
     genre: (a, b) => a.genre.localeCompare(b.genre) || a.artist.localeCompare(b.artist),
     duration: (a, b) => (a.duration || 0) - (b.duration || 0),
   };
-  // "default" keeps playlist/album intrinsic order; any other sort applies.
-  const sortKey = state.sort === "default" ? null : state.sort;
-  if (sortKey && sorters[sortKey]) rows = rows.sort(sorters[sortKey]);
+  if (state.sort === "random") {
+    for (const { id } of rows) {
+      if (!randomSongRanks.has(id)) randomSongRanks.set(id, Math.random());
+    }
+    rows.sort((a, b) => randomSongRanks.get(a.id) - randomSongRanks.get(b.id));
+  } else if (state.sort !== "default") {
+    rows.sort(sorters[state.sort]);
+  }
   if (rows.length !== state.filtered.length || rows.some((song, i) => song.id !== state.filtered[i].id)) {
     state.songLimit = SONG_BATCH;
   }
@@ -2247,25 +2255,6 @@ async function removeFromPlaylist(id) {
 }
 
 /* ----------------------------- master ops --------------------------- */
-function addSong() {
-  openModal({
-    title: "Add song to master list",
-    fields: [
-      { name: "title", label: "Title", required: true },
-      { name: "artist", label: "Artist" },
-      { name: "genre", label: "Genre", value: "Unsorted" },
-      { name: "youtube_url", label: "YouTube URL (optional)", type: "url", placeholder: "https://www.youtube.com/watch?v=..." },
-    ],
-    submit: "Add",
-    onSubmit: async (v) => {
-      const r = await api("/api/songs", { method: "POST", body: v });
-      await reloadLibrary();
-      toast(`Added “${r.title}” (run a refresh to download it)`);
-      refreshStatus();
-    },
-  });
-}
-
 function editSong(song) {
   openModal({
     title: "Edit song",
@@ -2299,54 +2288,20 @@ async function deleteSong(song) {
   } catch (e) { toast(e.message, true); }
 }
 
-/* ------------------------------- commit ----------------------------- */
+/* --------------------------- checkpoint status ---------------------- */
 async function refreshStatus() {
-  try { state.status = await api("/api/status"); } catch (_) { return; }
-  state.commitUntil = Date.now() + Math.max(0, (state.status.commit_cooldown || 0)) * 1000;
-  tickCommit();
-  if (state.commitTimer) clearInterval(state.commitTimer);
-  state.commitTimer = setInterval(tickCommit, 1000);
-}
-
-function tickCommit() {
-  const s = state.status || {};
-  const remaining = Math.max(0, Math.ceil(((state.commitUntil || 0) - Date.now()) / 1000));
+  let s;
+  try { s = await api("/api/status"); } catch (_) { return; }
   const dirty = s.dirty || 0;
-  const btn = $("#commit");
-  const label = $("#commit-label");
-  if (remaining > 0) {
-    btn.disabled = true;
-    btn.classList.add("cooling");
-    btn.classList.remove("ready");
-    label.textContent = `Commit (${remaining}s)`;
-  } else {
-    btn.disabled = false;
-    btn.classList.remove("cooling");
-    btn.classList.toggle("ready", dirty > 0);
-    label.textContent = "Commit now";
-  }
-  const auto = s.auto_commit;
-  if (auto?.enabled) {
-    const next = auto.eligible_at && new Date(auto.eligible_at * 1000);
-    btn.title = auto.last_error || (auto.push_pending ? "An automatic checkpoint is waiting to push."
-      : next ? `Next idle checkpoint: ${next.toLocaleString()}` : "Automatic idle checkpoints are enabled.");
-  } else btn.title = "Commit & push changes";
   const badge = $("#dirty-badge");
   if (dirty > 0) {
     badge.hidden = false;
     badge.textContent = `● ${dirty} uncommitted change${dirty > 1 ? "s" : ""}`;
+    const auto = s.auto_commit;
+    const next = auto?.eligible_at && new Date(auto.eligible_at * 1000);
+    badge.title = auto?.enabled ? (auto.last_error || (auto.push_pending ? "An automatic checkpoint is waiting to push."
+      : next ? `Next idle checkpoint: ${next.toLocaleString()}` : "Automatic idle checkpoints are enabled.")) : "";
   } else badge.hidden = true;
-}
-
-async function doCommit() {
-  try {
-    const r = await api("/api/commit", { method: "POST", body: { message: "" } });
-    if (!r.committed) toast(r.detail === "nothing to commit" ? "Nothing to commit" : r.detail, true);
-    else toast(`Committed ${r.sha}${r.pushed ? " & pushed" : " (push failed)"}`, !r.pushed);
-  } catch (e) {
-    toast(e.status === 429 ? `Slow down — ${e.message}` : e.message, true);
-  }
-  refreshStatus();
 }
 
 /* ------------------------------- admin ------------------------------ */
@@ -2912,8 +2867,6 @@ $("#queue-jump").onclick = () => {
 new ResizeObserver(() => {
   if (queuePanelOpen()) positionQueueTimeline(queueScrollOffset());
 }).observe($("#queue-list"));
-$("#add-song").onclick = addSong;
-$("#commit").onclick = doCommit;
 $("#refresh-assets").onclick = doRefresh;
 $("#export-library").onclick = () => exportScope("library");
 

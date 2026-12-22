@@ -13,8 +13,8 @@ playlists, albums, ratings, a queue and smart shuffle.
 - **Albums** — auto-detected per song, searchable and downloadable as a whole,
   and playable as an ordered list.
 - **Ratings & custom sort** — rate songs 0–1 (including from the right-click
-  menu); "All songs" sorts by rating by default and can be re-sorted by title,
-  artist, genre or duration.
+  menu). "All songs" starts in a new random order on each refresh; choose
+  rating, title, artist, genre or duration from Sort beside Filters.
 - **Smart shuffle** — rating-weighted randomness: higher-rated songs come up
   more often, with a generous random spread so it never feels deterministic.
 - **Queue + autoplay** — an explicit up-next queue (*Play next* prepends,
@@ -42,7 +42,7 @@ playlists, albums, ratings, a queue and smart shuffle.
 - **Wrong-match replacement** — reject a bad video and deterministically pick
   the next-best match, then re-download.
 - **Versioned data** — the master list, playlists, ratings and rejection list
-  live in a git repo; a rate-limited **Commit** button in the UI pushes changes.
+  live in a git repo, with optional automatic idle checkpoints.
 
 ## Architecture
 
@@ -115,9 +115,8 @@ scripts/install-service.sh
 ```
 
 The UI supports search + add, albums, playlists, ratings, a queue, smart
-shuffle, right-click song menus, and a rate-limited **Commit** button that
-version-controls the data repo. See [`web/README.md`](web/README.md) for the API
-and deployment details.
+shuffle, and right-click song menus. See [`web/README.md`](web/README.md) for the
+API, deployment details, and automatic data checkpoints.
 
 Single-file **standalone servers** for Linux, macOS and Windows are built by the
 `release` GitHub Actions workflow on a version tag; they are player-only builds
