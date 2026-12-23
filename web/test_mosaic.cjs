@@ -16,17 +16,26 @@ test("uses three percentile bands, including their lower boundaries", () => {
   assert.deepEqual(percentiles.map(mosaicTileSize), [1, 1, 1, 2, 2, 3, 3]);
 });
 
-test("increases the maximum side by 25% and fits whole columns at every breakpoint", () => {
+test("fits whole columns edge to edge, even in a narrow panel", () => {
   const gap = 6;
-  for (const [breakpoint, oldColumns] of [[240, 6], [360, 8], [540, 12], [760, 16], [1060, 20], [1350, 24]]) {
-    for (const width of [breakpoint, breakpoint + 99]) {
-      const { columns, step } = mosaicMetrics(width);
-      const oldSide = 4 * (width + gap) / oldColumns - gap;
-      assert(Math.abs((3 * step - gap) / oldSide - 1.25) < 1e-10);
-      assert(columns >= 3);
-      assert(columns * step - gap <= width);
-      assert((columns + 1) * step - gap > width);
-    }
+  for (const width of [180, 240, 320, 390, 821.5, 1440, 1920, 3840]) {
+    const { columns, step } = mosaicMetrics(width);
+    assert(columns >= 3);
+    assert(Math.abs(columns * step - gap - width) < 1e-10);
+  }
+});
+
+test("fits more, physically smaller tiles at lower browser zoom levels", () => {
+  const screenWidth = 1440;
+  let previousColumns = 0;
+  let previousSide = Infinity;
+  for (const zoom of [1.25, 1, 0.9, 0.75, 0.5]) {
+    const { columns, step } = mosaicMetrics(screenWidth / zoom);
+    const physicalSide = (step - 6) * zoom;
+    assert(columns > previousColumns);
+    assert(physicalSide < previousSide);
+    previousColumns = columns;
+    previousSide = physicalSide;
   }
 });
 

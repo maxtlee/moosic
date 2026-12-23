@@ -1352,7 +1352,6 @@ function updateMosaicWidth() {
   const width = mosaicWrap.getBoundingClientRect().width;
   const { columns, step } = mosaicMetrics(width);
   mosaicTiles.style.setProperty("--tile-step", `${step}px`);
-  mosaicTiles.style.setProperty("--mosaic-cols", columns);
   return columns;
 }
 
@@ -1455,11 +1454,29 @@ function mosaicAction(action, icon, label, name, handler) {
   const button = document.createElement("button");
   button.type = "button";
   button.dataset.tileAction = action;
-  button.textContent = icon;
+  button.append(icon);
   button.title = label;
   button.setAttribute("aria-label", `${label}: ${name}`);
   button.onclick = handler;
   return button;
+}
+
+function playNextIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(ns, "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  const marker = document.createElementNS(ns, "path");
+  marker.setAttribute("d", "M3 2v8l7-4z");
+  marker.setAttribute("fill", "currentColor");
+  const lines = document.createElementNS(ns, "path");
+  lines.setAttribute("d", "M13 6h8M3 13h18M3 19h18");
+  lines.setAttribute("fill", "none");
+  lines.setAttribute("stroke", "currentColor");
+  lines.setAttribute("stroke-width", "2");
+  lines.setAttribute("stroke-linecap", "round");
+  icon.append(marker, lines);
+  return icon;
 }
 
 function renderMosaic(limit) {
@@ -1508,7 +1525,7 @@ function renderMosaic(limit) {
     toolbar.className = "song-tile-toolbar";
     toolbar.append(
       mosaicAction("play", "▶", "Play", name, () => play(song.id)),
-      mosaicAction("next", "⏭︎", "Play next", name, () => enqueue(song.id, true)),
+      mosaicAction("next", playNextIcon(), "Play next", name, () => enqueue(song.id, true)),
       mosaicAction("queue", "＋", "Add to queue", name, () => enqueue(song.id, false)),
     );
     tile.append(art, caption, toolbar);

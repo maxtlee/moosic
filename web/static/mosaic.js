@@ -2,19 +2,18 @@
 
 const MOSAIC_GAP = 6;
 const MOSAIC_MAX_SIZE = 3;
+const MOSAIC_TARGET_STEP = 100;
 
 function mosaicTileSize(score) {
   return score >= 95 ? MOSAIC_MAX_SIZE : score >= 75 ? 2 : 1;
 }
 
 function mosaicMetrics(width) {
-  const previousColumns = width >= 1350 ? 24 : width >= 1060 ? 20 : width >= 760 ? 16
-    : width >= 540 ? 12 : width >= 360 ? 8 : 6;
-  const previousSide = 4 * (width + MOSAIC_GAP) / previousColumns - MOSAIC_GAP;
-  // Size the new largest square first, then fit whole columns around it.
-  const step = (previousSide * 1.25 + MOSAIC_GAP) / MOSAIC_MAX_SIZE;
-  const columns = Math.floor((width + MOSAIC_GAP) / step);
-  return { columns, step };
+  // Keep a target in CSS pixels so page zoom changes how many columns fit.
+  // Share the leftover width across those columns, including one gap between each.
+  const span = width + MOSAIC_GAP;
+  const columns = Math.max(MOSAIC_MAX_SIZE, Math.round(span / MOSAIC_TARGET_STEP));
+  return { columns, step: span / columns };
 }
 
 function packMosaic(sizes, columns) {

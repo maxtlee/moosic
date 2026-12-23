@@ -116,6 +116,7 @@ a { color: inherit; text-decoration: none; }
 .hero-meta { margin: 0; color: var(--muted); }
 
 .content { padding: 0 26px 40px; }
+.content:has(> .song-mosaic-wrap:not([hidden])) { padding-inline: 0; }
 .library-tools {
   display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px 16px;
   padding: 10px 26px 12px;
@@ -140,8 +141,6 @@ a { color: inherit; text-decoration: none; }
 .song-mosaic-wrap { container-type: inline-size; }
 .song-mosaic {
   position: relative;
-  margin-inline: auto;
-  width: calc(var(--mosaic-cols) * var(--tile-step) - var(--tile-gap));
   height: max(0px, calc(var(--mosaic-rows) * var(--tile-step) - var(--tile-gap)));
 }
 :is(.song-tile, .song-mosaic-fill) {
@@ -167,6 +166,10 @@ a { color: inherit; text-decoration: none; }
   padding: 18px 6px 5px; font-size: 11px; line-height: 1.3; opacity: 0;
 }
 .song-tile-caption > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.song-tile[data-score-band="1"] .song-tile-caption {
+  background: linear-gradient(transparent, #000c 10px, #000e);
+  padding: 10px 5px 4px;
+}
 .song-tile[data-score-band="3"] .song-tile-caption {
   font-size: 13px; padding: 20px 8px 8px;
 }
@@ -177,12 +180,13 @@ a { color: inherit; text-decoration: none; }
   transform: translateY(-100%); transition: transform 140ms ease-out;
 }
 .song-tile-toolbar button {
+  display: grid; place-items: center;
   min-width: 0; height: 34px; padding: 0; border: 0; background: transparent;
   border-radius: 4px; color: inherit; cursor: pointer; font-size: 16px; line-height: 1;
 }
+.song-tile-toolbar svg { width: 1.25em; height: 1.25em; }
 .song-tile-toolbar button:is(:hover, :focus-visible) { background: #ffffff29; }
 .song-tile[data-score-band="1"] .song-tile-toolbar button { height: 26px; font-size: 12px; }
-.song-tile[data-score-band="1"] .song-tile-caption { display: none; }
 @media (any-hover: hover) {
   .song-tile:hover .song-tile-toolbar { transform: translateY(0); }
   .song-tile:hover .song-tile-caption { opacity: 1; }

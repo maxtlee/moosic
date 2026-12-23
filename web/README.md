@@ -192,10 +192,11 @@ force-push. If a retry is blocked by divergence, inspect and sync manually.
 The Moosic logo opens All Songs. The **Playlists** dropdown next to the logo
 opens and manages playlists. The cover mosaic has three square tile sizes from
 whole-library Listen Scores: below 75% gets a 1×1 tile, 75% to below 95% gets
-2×2, and 95% and up gets 3×3. It starts with a new
-random order on each refresh and rearranges tiles to fill the grid. When the
-available squares can't fill a space, neutral trim fills it without changing
-song sizes. Use **List view** for exact sort order. The library toolbar shows
+2×2, and 95% and up gets 3×3. It fills the available width; zoom your browser
+out for smaller tiles and more columns. It starts with a new random order on
+each refresh and rearranges tiles to fill the grid. When the available squares
+can't fill a space, neutral trim fills it without changing song sizes. Use
+**List view** for exact sort order. The library toolbar shows
 matching tracks / total tracks, with **Tag shown songs** on the left and
 **List view** on the right.
 **Sort** and **Filters** open matching popups without moving the results. The
@@ -459,10 +460,10 @@ view — and a full listening history keeps back/next exact inverses.
 - **Click vs double-click:** on mouse/trackpad devices, **double-click** a row to
   play (a single click does nothing, avoiding accidental playback); touch
   devices keep single-tap. Right-click / ⋮ opens the song menu.
-- **Mosaic tiles:** click the cover to play, or hover over it for **Play**,
-  **Play next**, and **Add to queue**. The tile’s Listen Score is in its context
-  menu only. Open it with right-click, a touch long press, or **Shift+F10**
-  while a tile control has keyboard focus.
+- **Mosaic tiles:** click the cover to play, or hover over any size tile to see
+  its title, artist, and **Play**, **Play next**, and **Add to queue** controls.
+  The tile’s Listen Score is in its context menu only. Open it with right-click,
+  a touch long press, or **Shift+F10** while a tile control has keyboard focus.
 - **Song menu:** right-click a song row (desktop) or use the **⋮** kebab
   (touch) to open the same menu — Play, Preview 10s, Play next, Add to queue,
   Add to playlist, Stop after this song (for the current track), Download,

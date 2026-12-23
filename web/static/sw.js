@@ -7,7 +7,7 @@
  *   only happens for full (non-Range) audio fetches. New writes are capped at
  *   MAX_AUDIO; previous live entries remain readable as a fallback.
  */
-const VERSION = "v28-mosaic-sizing";
+const VERSION = "v29-mosaic-zoom";
 const SHELL = `moosic-shell-${VERSION}`;
 const STATIC_CACHE = `moosic-static-${VERSION}`;
 // Audio is a durable cache, independent of the app shell. Reuse GitHub's
@@ -26,8 +26,8 @@ const SHELL_URLS = [
 ];
 // These cache keys must match the asset URLs in index.html.
 const STATIC_URLS = [
-  "static/style.css?v=20261222-mosaic-sizing", "static/mosaic.js?v=20261222-mosaic-sizing",
-  "static/app.js?v=20261222-mosaic-sizing",
+  "static/style.css?v=20261222-mosaic-zoom", "static/mosaic.js?v=20261222-mosaic-zoom",
+  "static/app.js?v=20261222-mosaic-zoom",
   "favicon.gif?v=20261106b", "static/icon-192.png",
 ];
 
