@@ -66,7 +66,7 @@ class AutoCommitTest(unittest.TestCase):
         self.assertIsNone(ac.status()["eligible_at"])
 
     def test_staged_unrelated_work_blocks_checkpoint(self):
-        self.edit("ratings.json", {"ratings": {}})
+        self.edit("listen_scores.json", {"scores": {}})
         self.observe_and_wait()
         self.edit("other.json", {})
         self.git("add", "other.json")
@@ -98,14 +98,14 @@ class AutoCommitTest(unittest.TestCase):
         self.assertIn("tags.json", self.git("diff", "--name-only"))
 
     def test_does_not_push_manual_unpublished_commits(self):
-        self.edit("ratings.json", {"ratings": {}})
+        self.edit("listen_scores.json", {"scores": {}})
         self.observe_and_wait()
         self.edit("other.json", {})
         self.git("add", "other.json")
         self.git("commit", "-qm", "Manual unpublished commit")
         self.assertEqual(ac.run(), "blocked")
         self.assertNotEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "origin/main"))
-        self.assertIn("ratings.json", self.git("status", "--short"))
+        self.assertIn("listen_scores.json", self.git("status", "--short"))
 
     def test_remote_advance_is_not_overwritten(self):
         self.edit("tags.json", {"tags": {}})

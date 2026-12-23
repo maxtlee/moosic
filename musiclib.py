@@ -162,7 +162,7 @@ def song_by_id(master: dict, sid: str) -> dict | None:
 
 
 # --------------------------------------------------------------------------- #
-# ratings (custom ordering; 0..1 today, designed to grow to multiple raters)
+# legacy ratings (read-only input for the Listen Score migration)
 # --------------------------------------------------------------------------- #
 def load_ratings() -> dict[str, float]:
     if not RATINGS.is_file():
@@ -180,14 +180,6 @@ def load_ratings() -> dict[str, float]:
         if isinstance(value, (int, float)):
             out[sid] = float(value)
     return out
-
-
-def save_ratings(ratings: dict[str, float]) -> None:
-    _write_json(RATINGS, {
-        "version": 1,
-        "updated": now_iso(),
-        "ratings": {sid: round(float(v), 3) for sid, v in sorted(ratings.items())},
-    })
 
 
 # --------------------------------------------------------------------------- #

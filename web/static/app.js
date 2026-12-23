@@ -5,14 +5,17 @@
  * ------------------------------------------------------------------ */
 
 const BASE = new URL(".", location.href).pathname; // directory of the current URL, always ends with "/"
+const ADMIN_PATH = `${BASE}admin`;
 const $ = (sel) => document.querySelector(sel);
 
 const audio = $("#audio");
+const player = $("#player");
 // iPadOS Safari can identify itself as a Mac in desktop mode.
 const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
   || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const HISTORY_LIMIT = 200; // how many recently played entries to keep
 const SONG_BATCH = 96;
+const LISTEN_SCORE_MAX = 100;
 const UNTAGGED = "\u0000untagged";
 const LAYOUT_KEY = "moosic.libraryLayout";
 
@@ -25,10 +28,10 @@ const state = {
   master: [],              // slim songs from /api/library
   index: new Map(),        // id -> song
   genres: {},
-  ratings: {},
+  listenScores: new Map(),  // id -> whole-library percentile
   playlists: [],
   playlist: null,          // {slug,name,description,songs:[obj]}
-  viewType: "all",         // all | genre | albums | suggestions | search | playlist | album | admin
+  viewType: location.pathname === ADMIN_PATH ? "admin" : "all",
   viewValue: "",
   libraryLayout: loadLibraryLayout(),
   songLimit: SONG_BATCH,
@@ -36,26 +39,26 @@ const state = {
   suggestions: [],
   suggestionsLoaded: false,
   suggestionsLoading: false,
+  adminVerified: false,
+  adminConfigured: true,
   query: "",
   sort: "random",
   // Genre selection starts with every option selected (and new genres join it
-  // automatically). "invert" applies boolean NOT to that selection. Rating is an
-  // inclusive 0–5★ range; unrated songs count as 0★.
+  // automatically). "invert" applies boolean NOT to that selection. Listen Score
+  // filters use an inclusive 0–100 percentile range.
   filters: {
     genres: new Set(),
     genresKnown: new Set(),
     tags: new Set(),
     invert: false,
-    ratingMin: 0,
-    ratingMax: 5,
+    listenScoreMin: 0,
+    listenScoreMax: LISTEN_SCORE_MAX,
   },
   filtered: [],
   searchQuery: "",
   searchYt: [],
   searchAlbums: [],
   searchLoading: false,
-  albums: [],
-  album: null,
   offline: new Set(JSON.parse(localStorage.getItem("moosic.offline") || "[]")),
   // Playback is split into an explicit queue (user-added, played first) and an
   // autoplay order built from the view playback started from.
@@ -71,9 +74,10 @@ const state = {
   stopAfter: false,
 };
 
-// Generated in this page only: refresh for a new mosaic, but keep the relative
-// order of tiles while filtering, rating, or showing more songs.
+// Generated in this page only: refresh for a new random order. The mosaic
+// uses these ranks as a preference, but can skip ahead to fill its grid.
 const randomSongRanks = new Map();
+let listenScoreWriteRevision = 0;
 
 function loadPlayHistory() {
   try {
@@ -155,64 +159,102 @@ function paintArtInto(el, song) {
   }
 }
 
-function starWidget(song, small) {
-  const el = document.createElement("span");
-  el.className = "stars" + (small ? " sm" : "");
-  el.dataset.rid = song.id;
-  el._build = () => {
-    el.replaceChildren();
-    const val = Number(state.ratings[song.id]) || 0;
-    for (let i = 1; i <= 5; i++) {
-      const on = val >= i / 5 - 1e-9;
-      const exact = Math.abs(val - i / 5) < 1e-6; // this star is the current rating
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "star" + (on ? " on" : "");
-      b.textContent = "★";
-      b.title = exact ? `${Math.round(i * 20)}% — click to clear` : `Rate ${Math.round(i * 20)}%`;
-      // Clicking the star that matches the current rating clears it; clicking any
-      // other star sets that value (including lowering a rating).
-      b.onclick = (e) => { e.stopPropagation(); setRating(song.id, exact ? 0 : i / 5); };
-      el.appendChild(b);
-    }
+const validListenScore = (value) => Number.isFinite(value) && value >= 0 && value <= LISTEN_SCORE_MAX;
+const listenScoreOf = (id) => state.listenScores.get(id);
+const listenScoreFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const fmtListenScore = (value) => `${listenScoreFormat.format(value)}%`;
+
+function appendListenScoreButton(box, song, { showLabel = false, closeMenu, restoreFocus } = {}) {
+  const score = song && !song.missing ? listenScoreOf(song.id) : undefined;
+  if (score === undefined) return;
+  const button = document.createElement("button");
+  const label = `Listen Score: ${fmtListenScore(score)}`;
+  button.type = "button";
+  button.className = "listen-score-button";
+  button.dataset.listenScoreId = song.id;
+  button.textContent = showLabel ? label : fmtListenScore(score);
+  button.title = `Edit Listen Score (${score}%)`;
+  button.setAttribute("aria-label", `${label} — edit for ${song.title}`);
+  button.setAttribute("aria-haspopup", "dialog");
+  button.onclick = (e) => {
+    e.stopPropagation();
+    const scope = button.closest(".js-now-listen-score, #track-rows, #search-local, #search-yt");
+    closeMenu?.();
+    editListenScore(song, restoreFocus || (() => scope?.querySelector(`[data-listen-score-id="${CSS.escape(song.id)}"]`)));
   };
-  el._build();
-  return el;
+  box.appendChild(button);
 }
 
-function refreshRatingWidgets(id) {
-  document.querySelectorAll('.stars[data-rid="' + CSS.escape(id) + '"]')
-    .forEach((el) => { if (el._build) el._build(); });
-}
-
-function rebuildPlayerRating() {
-  const song = state.currentId ? songById(state.currentId) : null;
-  document.querySelectorAll(".js-now-rating").forEach((box) => {
+function syncPlayerListenScore() {
+  const song = songById(state.currentId);
+  document.querySelectorAll(".js-now-listen-score").forEach((box) => {
     box.replaceChildren();
-    if (song && !song.missing) box.appendChild(starWidget(song, false));
+    appendListenScoreButton(box, song, { showLabel: box.classList.contains("ns-listen-score") });
   });
 }
 
-async function setRating(id, value) {
-  const prev = state.ratings[id];
-  state.ratings[id] = value;
-  refreshRatingWidgets(id);
-  if (state.currentId === id) rebuildPlayerRating();
-  try {
-    await api("/api/ratings/" + encodeURIComponent(id), { method: "PUT", body: { rating: value } });
-    refreshStatus();
-    if (state.sort === "rating" || state.viewType === "all" || filtersActive()) apply();
-    // Smart shuffle should react immediately to a new rating.
-    if (state.shuffle === "smart") {
-      rebuildAuto();
+function replaceListenScores(entries) {
+  const scores = new Map(entries.filter(([, value]) => validListenScore(value)));
+  const previous = state.listenScores;
+  if (scores.size === previous.size && [...scores].every(([id, value]) => previous.get(id) === value)) return;
+  state.listenScores = scores;
+  syncPlayerListenScore();
+  if (state.shuffle === "smart") rebuildAuto();
+  if (!$("#search-drop").hidden) renderSearchDropdown();
+}
+
+function editListenScore(song, restoreFocus) {
+  const dialog = $("#listen-score-dialog");
+  const score = listenScoreOf(song.id);
+  if (score === undefined || dialog.open) return;
+  const input = $("#listen-score-input");
+  const status = $("#listen-score-current");
+  const error = $("#listen-score-error");
+  const save = $("#listen-score-save");
+  const close = $("#listen-score-close");
+  const showScore = (value, saved = false) => {
+    input.value = String(value);
+    status.textContent = `${saved ? "Saved. " : ""}Current Listen Score: ${fmtListenScore(value)}`;
+  };
+  $("#listen-score-song").textContent = song.title;
+  error.textContent = "";
+  showScore(score);
+  close.onclick = () => dialog.close();
+  dialog.oncancel = (e) => { if (save.disabled) e.preventDefault(); };
+  dialog.onclose = () => {
+    const target = [restoreFocus(), $("#ns-close"), state.viewType === "search" ? $("#search") : $("#filter-toggle"), $(".brand")]
+      .find((el) => el?.getClientRects().length);
+    target?.focus({ preventScroll: true });
+  };
+  dialog.querySelector("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const value = input.valueAsNumber;
+    if (save.disabled || !validListenScore(value)) return;
+    save.disabled = close.disabled = input.readOnly = true;
+    save.textContent = "Saving…";
+    error.textContent = "";
+    try {
+      const result = await api("/api/listen-scores/" + encodeURIComponent(song.id), {
+        method: "PUT", body: { listen_score: value },
+      });
+      if (result?.id !== song.id || !validListenScore(result.listen_score) ||
+          result.listen_scores?.[song.id] !== result.listen_score) {
+        throw new Error("The server did not return the updated Listen Scores.");
+      }
+      listenScoreWriteRevision++;
+      replaceListenScores(Object.entries(result.listen_scores));
+      apply();
       if (queuePanelOpen()) renderQueue();
+      showScore(result.listen_score, true);
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      save.disabled = close.disabled = input.readOnly = false;
+      save.textContent = "Save";
+      input.focus();
     }
-  } catch (e) {
-    if (prev === undefined) delete state.ratings[id]; else state.ratings[id] = prev;
-    refreshRatingWidgets(id);
-    if (state.currentId === id) rebuildPlayerRating();
-    toast(e.message, true);
-  }
+  };
+  dialog.showModal();
 }
 
 function renderHeroArt(songs) {
@@ -378,33 +420,25 @@ function confirmModal(title, message, submit = "Delete") {
 }
 
 /* ------------------------------ rendering ---------------------------- */
-function renderGenres() {
-  const list = $("#genre-list");
-  list.innerHTML = "";
-  for (const [genre, count] of Object.entries(state.genres)) {
-    const li = document.createElement("li");
-    const btn = document.createElement("button");
-    btn.dataset.genre = genre;
-    if (state.viewType === "genre" && state.viewValue === genre) btn.classList.add("is-active");
-    const name = document.createElement("span");
-    name.textContent = genre;
-    const c = document.createElement("span");
-    c.className = "count";
-    c.textContent = count;
-    btn.append(name, c);
-    btn.onclick = () => {
-      if (state.viewType === "genre" && state.viewValue === genre) setView("all");
-      else { state.viewType = "genre"; state.viewValue = genre; apply(); }
-    };
-    li.appendChild(btn);
-    list.appendChild(li);
-  }
-}
-
-const FILTER_RATING_MAX = 5; // star scale (ratings are stored as 0..1)
+const MIN_GENRE_SIZE = 5;
+let genreGroups = [];
 
 function genreNames() {
-  return Object.keys(state.genres).sort((a, b) => a.localeCompare(b));
+  return Object.keys(state.genres);
+}
+
+function buildGenreGroups() {
+  const groups = [];
+  const misc = { label: "Misc", genres: [], count: 0 };
+  for (const [genre, count] of Object.entries(state.genres)) {
+    if (count < MIN_GENRE_SIZE || genre.toLowerCase() === "misc") {
+      misc.genres.push(genre);
+      misc.count += count;
+    } else groups.push({ label: genre, genres: [genre], count });
+  }
+  groups.sort((a, b) => a.label.localeCompare(b.label));
+  if (misc.count) groups.push(misc);
+  return groups;
 }
 
 // Keep the selected set in sync with the library: a genre seen for the first
@@ -422,7 +456,6 @@ function syncGenreSelection() {
   for (const name of [...f.genresKnown]) {
     if (!present.has(name)) { f.genresKnown.delete(name); f.genres.delete(name); }
   }
-  return names;
 }
 
 function allGenresSelected(names) {
@@ -452,7 +485,6 @@ function indexTags() {
   const search = $("#filter-tag-search");
   search.hidden = counts.size <= 100;
   if (search.hidden) search.value = "";
-  if (!$("#filter-panel").hidden) renderTagFilters();
 }
 
 function renderTagFilters() {
@@ -504,98 +536,82 @@ function syncTagFilterUI() {
   }
 }
 
+function listenScoreFilterActive() {
+  const { listenScoreMin, listenScoreMax } = state.filters;
+  return listenScoreMin > 0 || listenScoreMax < LISTEN_SCORE_MAX;
+}
+
 function filtersActive() {
   const f = state.filters;
   return f.invert
-    || f.ratingMin > 0
-    || f.ratingMax < FILTER_RATING_MAX
+    || listenScoreFilterActive()
     || !allGenresSelected(genreNames())
     || f.tags.size !== state.tagEntries.length;
 }
 
-function filterSummary() {
-  const f = state.filters;
-  const names = genreNames();
-  const selected = names.filter((name) => f.genres.has(name)).length;
-  const genres = f.invert
-    ? `NOT ${selected}/${names.length} genres`
-    : `${selected}/${names.length} genres`;
-  const rating = f.ratingMin === f.ratingMax
-    ? `${f.ratingMin}★`
-    : `${f.ratingMin}★–${f.ratingMax}★`;
-  return `${genres} · ${f.tags.size}/${state.tagEntries.length} tags · ${rating}`;
-}
-
-function updateRatingFill() {
-  const fill = $("#rating-fill");
-  if (!fill) return;
-  const lo = (state.filters.ratingMin / FILTER_RATING_MAX) * 100;
-  const hi = (state.filters.ratingMax / FILTER_RATING_MAX) * 100;
-  fill.style.left = `${lo}%`;
-  fill.style.width = `${Math.max(0, hi - lo)}%`;
-}
-
 function renderFilters() {
-  const names = syncGenreSelection();
   const box = $("#filter-genre-list");
-  if (!box) return;
   box.replaceChildren();
-  if (!names.length) {
+  if (!genreGroups.length) {
     const empty = document.createElement("span");
     empty.className = "muted";
     empty.textContent = "No genres yet.";
     box.appendChild(empty);
   }
-  for (const name of names) {
-    const on = state.filters.genres.has(name);
+  for (const [i, group] of genreGroups.entries()) {
     const label = document.createElement("label");
-    label.className = "genre-check" + (on ? " is-on" : "");
+    label.className = "genre-check";
     const cb = document.createElement("input");
     cb.type = "checkbox";
-    cb.dataset.genre = name;
-    cb.checked = on;
+    cb.dataset.genreGroup = i;
     cb.onchange = () => {
-      if (cb.checked) state.filters.genres.add(name);
-      else state.filters.genres.delete(name);
+      for (const genre of group.genres) {
+        if (cb.checked) state.filters.genres.add(genre);
+        else state.filters.genres.delete(genre);
+      }
       apply();
     };
     const text = document.createElement("span");
-    text.textContent = name;
+    text.textContent = group.label;
     const count = document.createElement("span");
     count.className = "count";
-    count.textContent = state.genres[name];
+    count.textContent = group.count;
     label.append(cb, text, count);
     box.appendChild(label);
   }
+  renderTagFilters();
   syncFilterUI();
 }
 
 function syncFilterUI() {
   const f = state.filters;
-  const min = $("#filter-rating-min");
-  const max = $("#filter-rating-max");
-  if (min) min.value = String(f.ratingMin);
-  if (max) max.value = String(f.ratingMax);
-  updateRatingFill();
-  const label = $("#filter-rating-label");
-  if (label) {
-    label.textContent = f.ratingMin === f.ratingMax
-      ? `${f.ratingMin}★` : `${f.ratingMin}★ – ${f.ratingMax}★`;
-  }
+  const lo = f.listenScoreMin;
+  const hi = f.listenScoreMax;
+  const min = $("#filter-listen-score-min");
+  const max = $("#filter-listen-score-max");
+  min.value = String(lo);
+  max.value = String(hi);
+  min.setAttribute("aria-valuetext", fmtListenScore(lo));
+  max.setAttribute("aria-valuetext", fmtListenScore(hi));
+  const fill = $("#listen-score-fill");
+  fill.style.left = `${lo}%`;
+  fill.style.width = `${hi - lo}%`;
+  $("#filter-listen-score-label").textContent = lo === hi
+    ? fmtListenScore(lo) : `${fmtListenScore(lo)} – ${fmtListenScore(hi)}`;
   const invert = $("#filter-invert");
   if (invert) {
     invert.classList.toggle("is-on", f.invert);
     invert.setAttribute("aria-pressed", String(f.invert));
     invert.textContent = f.invert ? "Inverted" : "Invert";
   }
-  const summary = $("#filter-summary");
-  if (summary) summary.textContent = filterSummary();
   const toggle = $("#filter-toggle");
   if (toggle) toggle.classList.toggle("is-active", filtersActive());
   if (!$("#filter-panel").hidden) {
     for (const cb of $("#filter-genre-list").querySelectorAll("input")) {
-      cb.checked = f.genres.has(cb.dataset.genre);
-      cb.parentElement.classList.toggle("is-on", cb.checked);
+      const { genres } = genreGroups[Number(cb.dataset.genreGroup)];
+      cb.checked = allGenresSelected(genres);
+      cb.indeterminate = !cb.checked && genres.some((genre) => f.genres.has(genre));
+      cb.parentElement.classList.toggle("is-on", cb.checked || cb.indeterminate);
     }
     syncTagFilterUI();
   }
@@ -606,8 +622,8 @@ function clearFilters() {
   state.filters.genres = new Set(names);
   state.filters.genresKnown = new Set(names);
   state.filters.invert = false;
-  state.filters.ratingMin = 0;
-  state.filters.ratingMax = FILTER_RATING_MAX;
+  state.filters.listenScoreMin = 0;
+  state.filters.listenScoreMax = LISTEN_SCORE_MAX;
   state.filters.tags = new Set(state.tagEntries.map(([tag]) => tag));
   apply();
 }
@@ -677,7 +693,6 @@ function tagDialog({ title, description, submit, danger = false, build, save, re
       const message = await save();
       let reloadError = false;
       try { await reloadLibrary(); } catch (_) { reloadError = true; }
-      refreshStatus();
       dialog.close();
       toast(message);
       if (reloadError) toast("Tags saved, but the library couldn’t reload. Refresh the page to see changes.", true);
@@ -834,7 +849,10 @@ function renderPlaylists() {
     const li = document.createElement("li");
     const open = document.createElement("button");
     open.className = "pl-open";
-    if (state.viewType === "playlist" && state.viewValue === pl.slug) open.classList.add("is-active");
+    if (state.viewType === "playlist" && state.viewValue === pl.slug) {
+      open.classList.add("is-active");
+      open.setAttribute("aria-current", "page");
+    }
     const nm = document.createElement("span");
     nm.className = "pl-name";
     nm.textContent = pl.name;
@@ -946,7 +964,28 @@ function renderSuggestionNode(node, depth = 0) {
   const when = document.createElement("span");
   when.className = "s-when";
   when.textContent = suggestionWhen(node.created);
-  top.append(badge, author, when);
+  top.append(badge, author);
+  if (node.source === "bot") {
+    const bot = document.createElement("span");
+    bot.className = "s-bot-tag";
+    bot.textContent = "bot";
+    bot.title = "Replied by Moosic Bot";
+    top.append(bot);
+  }
+  if (node.trusted) {
+    const trustTag = document.createElement("span");
+    trustTag.className = "s-trust-tag";
+    trustTag.textContent = "verified";
+    trustTag.title = "Admin-verified — Moosic Bot trusts this";
+    top.append(trustTag);
+  }
+  if (depth === 0 && node.bot_state === "needs-info" && !node.done) {
+    const info = document.createElement("span");
+    info.className = "s-bot-tag";
+    info.textContent = "needs details";
+    top.append(info);
+  }
+  top.append(when);
   if (node.done) {
     const done = document.createElement("span");
     done.className = "s-done-tag";
@@ -984,6 +1023,14 @@ function renderSuggestionNode(node, depth = 0) {
     finish.textContent = node.done ? "Reopen thread" : "Mark finished";
     finish.onclick = () => toggleSuggestionDone(node);
     actions.appendChild(finish);
+    if (state.adminVerified) {
+      const trust = document.createElement("button");
+      trust.type = "button";
+      trust.className = "s-link-btn";
+      trust.textContent = node.trusted_thread ? "Remove trust" : "Trust for bot";
+      trust.onclick = () => setSuggestionTrust(node, !node.trusted_thread);
+      actions.appendChild(trust);
+    }
   }
 
   main.append(top, text, actions);
@@ -1040,7 +1087,6 @@ function suggestionReplyForm(parent, depth) {
       rememberSuggestionAuthor(author.value.trim());
       await reloadSuggestions();
       toast(parent.done ? "Reply posted — thread reopened" : "Reply posted");
-      refreshStatus();
     } catch (err) {
       send.disabled = false;
       send.textContent = "Reply";
@@ -1108,29 +1154,51 @@ async function toggleSuggestionDone(node) {
     await api("/api/suggestions/" + encodeURIComponent(node.id),
               { method: "PATCH", body: { done } });
     await reloadSuggestions();
-    refreshStatus();
     toast(done ? "Thread marked finished" : "Thread reopened");
   } catch (e) {
     toast(e.message, true);
   }
 }
 
-function setView(type, value = "") {
-  closeDrawer();
+async function setSuggestionTrust(node, trusted) {
+  try {
+    await api("/api/admin/suggestions/" + encodeURIComponent(node.id) + "/trust",
+              { method: "POST", body: { trusted } });
+    await reloadSuggestions();
+    toast(trusted
+      ? "Marked verified — Moosic Bot will trust this thread"
+      : "Trust removed");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function setView(type) {
+  setPlaylistsOpen(false);
+  closeLibraryPopup();
   state.viewType = type;
-  state.viewValue = value;
+  state.viewValue = "";
   if (type !== "playlist") state.playlist = null;
   if (type === "suggestions") state.suggestionsLoaded = false;
   apply();
   $("#main").scrollTop = 0;
 }
 
+function goHome() {
+  state.query = "";
+  $("#search").value = "";
+  closeSearchDropdown();
+  setView("all");
+}
+
 // Every top-level page; the queue timeline lives alongside them.
 const VIEW_IDS = [
-  "library-view", "search-view", "albums-view", "suggestions-view",
+  "library-view", "search-view", "shortcuts-view", "suggestions-view",
   "admin-panel",
 ];
 function showView(id) {
+  $("#back-home").hidden = state.viewType === "all";
+  if (id !== "library-view") closeLibraryPopup();
   for (const viewId of VIEW_IDS) {
     const el = document.getElementById(viewId);
     if (el) el.hidden = viewId !== id;
@@ -1140,64 +1208,57 @@ function showView(id) {
 function applyInner() {
   if (state.viewType === "admin") {
     showView("admin-panel");
-    renderGenres();
     renderPlaylists();
     loadQuota();
+    loadAdminAuth();
     return;
   }
   if (state.viewType === "search") {
     showView("search-view");
-    renderGenres();
     renderPlaylists();
     renderSearchPage();
     return;
   }
-  if (state.viewType === "albums") {
-    showView("albums-view");
-    renderGenres();
+  if (state.viewType === "shortcuts") {
+    showView("shortcuts-view");
     renderPlaylists();
-    reloadAlbums().then(renderAlbums);
     return;
   }
   if (state.viewType === "suggestions") {
     showView("suggestions-view");
-    renderGenres();
     renderPlaylists();
     renderSuggestions();
     if (!state.suggestionsLoaded) reloadSuggestions();
     return;
   }
   showView("library-view");
-  // Library views default to random order; playlists/albums keep their own order.
-  const orderedView = state.viewType === "playlist" || state.viewType === "album";
+  // All Songs defaults to random order; playlists keep their own order.
+  const orderedView = state.viewType === "playlist";
   if (state.sort === "default" && !orderedView) state.sort = "random";
-  const sortSelect = $("#sort");
-  sortSelect.querySelector('option[value="default"]').hidden = !orderedView;
-  sortSelect.value = state.sort;
+  const playlistSort = $("#playlist-sort-option");
+  playlistSort.hidden = !orderedView;
+  playlistSort.firstElementChild.disabled = !orderedView;
+  const sortOption = $(`#sort input[value="${state.sort}"]`);
+  sortOption.checked = true;
+  $("#sort-toggle").title = `Sort by: ${sortOption.parentElement.textContent.trim()}`;
   syncFilterUI();
   const q = state.query.trim().toLowerCase();
-  let rows;
-  if (state.viewType === "playlist") {
-    rows = (state.playlist ? state.playlist.songs : []).slice();
-  } else {
-    rows = state.master.slice();
-    if (state.viewType === "genre") rows = rows.filter((s) => s.genre === state.viewValue);
-    else if (state.viewType === "album" && state.album) {
-      rows = rows.filter((s) => (s.album || "") === state.album.album
-        && (s.artist || "") === state.album.artist);
-    }
-  }
+  let rows = orderedView ? (state.playlist?.songs || []).slice() : state.master.slice();
+  const total = rows.length;
   if (q) {
-    rows = rows.filter((s) => `${s.title || ""} ${s.artist || ""} ${s.genre || ""}`.toLowerCase().includes(q));
+    rows = rows.filter((s) =>
+      `${s.title || ""} ${s.artist || ""} ${s.genre || ""} ${tagsOf(s).join(" ")}`.toLowerCase().includes(q));
   }
   const f = state.filters;
+  const filterByListenScore = listenScoreFilterActive();
   rows = rows.filter((s) => {
     // Selection is an allow-list; "invert" turns it into a deny-list.
     const genre = s.genre || "Unsorted";
     if (f.genres.has(genre) === f.invert) return false;
-    // Inclusive star range; unrated songs count as 0★.
-    const stars = (state.ratings[s.id] || 0) * FILTER_RATING_MAX;
-    if (stars < f.ratingMin - 1e-9 || stars > f.ratingMax + 1e-9) return false;
+    if (filterByListenScore) {
+      const score = listenScoreOf(s.id);
+      if (score === undefined || score < f.listenScoreMin || score > f.listenScoreMax) return false;
+    }
     if (f.tags.size !== state.tagEntries.length) {
       const tags = tagsOf(s);
       if (tags.length ? !tags.some((tag) => f.tags.has(tag)) : !f.tags.has(UNTAGGED)) return false;
@@ -1205,7 +1266,7 @@ function applyInner() {
     return true;
   });
   const sorters = {
-    rating: (a, b) => (state.ratings[b.id] || 0) - (state.ratings[a.id] || 0),
+    "listen-score": (a, b) => (listenScoreOf(b.id) ?? -1) - (listenScoreOf(a.id) ?? -1),
     title: (a, b) => a.title.localeCompare(b.title),
     artist: (a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title),
     genre: (a, b) => a.genre.localeCompare(b.genre) || a.artist.localeCompare(b.artist),
@@ -1225,79 +1286,49 @@ function applyInner() {
   state.filtered = rows;
   renderLibrarySongs();
   renderHero();
-  renderGenres();
   renderPlaylists();
 
-  $("#view-count").textContent = `${rows.length} track${rows.length === 1 ? "" : "s"}`;
-  const tagCount = shownSongIds().length;
-  const tagButton = $("#tag-shown");
-  tagButton.disabled = tagCount === 0;
-  tagButton.textContent = `Tag shown songs (${tagCount.toLocaleString()})`;
+  $("#view-count").textContent = `${rows.length.toLocaleString()}/${total.toLocaleString()} tracks`;
+  $("#tag-shown").disabled = shownSongIds().length === 0;
+  for (const selector of ["#library-play", "#library-shuffle", "#library-queue", "#library-shuffle-queue"]) {
+    $(selector).disabled = rows.length === 0;
+  }
   $("#empty").hidden = rows.length !== 0;
 }
 
 function apply() {
+  if (state.viewType !== "admin" && location.pathname === ADMIN_PATH) {
+    history.pushState(null, "", BASE);
+  }
   applyInner();
   document.querySelectorAll("button[data-view]").forEach((b) => {
-    const active = b.dataset.view === (state.viewType === "album" ? "albums" : state.viewType);
+    const active = b.dataset.view === state.viewType;
     b.classList.toggle("is-active", active);
     if (active) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   });
-  $("#nav-more").classList.toggle("is-active", ["albums", "album", "admin"].includes(state.viewType));
 }
 
 function renderHero() {
-  let title, meta, extra = [];
-  if (state.viewType === "playlist" && state.playlist) {
-    title = state.playlist.name;
-    const total = state.playlist.songs.length;
-    meta = `${state.filtered.length} of ${total} track${total === 1 ? "" : "s"}`
-      + (state.playlist.description ? ` · ${state.playlist.description}` : "");
-    extra = [
-      ["＋ Add songs", () => openAddSongsPicker(state.playlist)],
-      ["💾 Save offline", () => saveOfflineList(state.filtered)],
-      ["⬇ Export for Apple Music", () => exportScope("playlist", state.playlist.slug)],
-      ["✎ Rename", () => editPlaylist(state.playlist)],
-      ["🗑 Delete", () => deletePlaylist(state.playlist)],
-    ];
-  } else if (state.viewType === "genre") {
-    title = state.viewValue;
-    meta = `${state.filtered.length} track${state.filtered.length === 1 ? "" : "s"}`;
-  } else if (state.viewType === "album" && state.album) {
-    title = state.album.album;
-    meta = `${state.album.artist} · ${state.filtered.length} track${state.filtered.length === 1 ? "" : "s"}`;
-    extra = [
-      ["＋ Playlist", () => albumToPlaylist()],
-      ["💾 Save offline", () => saveOfflineList(state.filtered)],
-      ["⬇ Export for Apple Music", () => exportScope("album", state.album.key)],
-      ["⬇ Download missing", () => downloadAlbum()],
-    ];
-  } else {
-    title = "All songs";
-    meta = `${state.filtered.length} of ${state.master.length} tracks`
-      + ` · ${Object.keys(state.genres).length} genres`;
-  }
-
-  const ids = state.filtered.map((s) => s.id);
-  const actions = [];
-  if (ids.length) {
-    actions.push(
-      ["▶ Play", () => play(ids[0], ids)],
-      ["⤨ Shuffle", () => playOrder(shuffleArray(ids))],
-      ["＋ Queue", () => enqueueList(ids, false)],
-      ["⤨ Shuffle queue", () => enqueueList(shuffleArray(ids), false)],
-    );
-  }
-  actions.push(...extra);
-
-  $("#hero-title").textContent = title;
-  $("#hero-meta").textContent = meta;
+  const playlist = state.viewType === "playlist" ? state.playlist : null;
+  $("#hero").hidden = !playlist;
+  $("#library-title").hidden = !!playlist;
+  if (!playlist) return;
+  $("#hero-title").textContent = playlist.name;
+  $("#hero-meta").textContent = playlist.description || "";
+  $("#hero-meta").hidden = !playlist.description;
   renderHeroArt(state.filtered);
-  const box = $("#hero-actions");
-  box.innerHTML = "";
-  for (const [label, fn] of actions) {
+  const box = $("#playlist-actions");
+  box.replaceChildren();
+  for (const [label, fn] of [
+    ["＋ Add songs", () => openAddSongsPicker(playlist)],
+    ["💾 Save offline", () => saveOfflineList(state.filtered)],
+    ["⬇ Export for Apple Music", () => exportScope("playlist", playlist.slug)],
+    ["✎ Rename", () => editPlaylist(playlist)],
+    ["🗑 Delete", () => deletePlaylist(playlist)],
+  ]) {
     const b = document.createElement("button");
+    b.type = "button";
     b.className = "btn";
     b.textContent = label;
     b.onclick = fn;
@@ -1309,26 +1340,97 @@ function usesMosaic() {
   return state.viewType === "all" && state.libraryLayout === "mosaic";
 }
 
+const mosaicWrap = $("#song-mosaic-wrap");
+const mosaicTiles = $("#song-mosaic");
+mosaicTiles.style.setProperty("--tile-gap", `${MOSAIC_GAP}px`);
+let mosaicColumns = 0;
+let mosaicLayout = [];
+let mosaicCursor = 0;
+let mosaicRows = 0;
+
+function updateMosaicWidth() {
+  const width = mosaicWrap.getBoundingClientRect().width;
+  const { columns, step } = mosaicMetrics(width);
+  mosaicTiles.style.setProperty("--tile-step", `${step}px`);
+  mosaicTiles.style.setProperty("--mosaic-cols", columns);
+  return columns;
+}
+
+function resizeMosaic() {
+  if (!usesMosaic() || mosaicWrap.hidden) return;
+  if (updateMosaicWidth() === mosaicColumns) return;
+  const active = document.activeElement;
+  const songId = active.closest(".song-tile")?.dataset.songId;
+  const action = active.dataset.tileAction;
+  renderLibrarySongs();
+  if (songId && action) songControl(songId, `[data-tile-action="${action}"]`)?.focus({ preventScroll: true });
+}
+
+if ("ResizeObserver" in window) new ResizeObserver(resizeMosaic).observe(mosaicWrap);
+else window.addEventListener("resize", resizeMosaic);
+
+let nextSongBatchTrigger;
+const songBatchObserver = "IntersectionObserver" in window ? new IntersectionObserver((entries) => {
+  if (state.viewType !== "all" || !entries.some((entry) =>
+    entry.target === nextSongBatchTrigger && entry.isIntersecting)) return;
+  const start = state.songLimit;
+  state.songLimit += SONG_BATCH;
+  renderLibrarySongs(start);
+}, { root: $("#main") }) : null;
+
 function renderLibrarySongs(start = 0) {
   const isAll = state.viewType === "all";
   const mosaic = usesMosaic();
   const list = $("#tracklist");
-  const mosaicWrap = $("#song-mosaic-wrap");
   list.hidden = mosaic;
   mosaicWrap.hidden = !mosaic;
   const toggle = $("#layout-toggle");
   toggle.hidden = !isAll;
   toggle.setAttribute("aria-pressed", String(state.libraryLayout === "list"));
-  const end = isAll ? Math.min(state.songLimit, state.filtered.length) : state.filtered.length;
-  const more = $("#show-more-songs");
-  more.hidden = end === state.filtered.length;
-  more.textContent = `Show ${Math.min(SONG_BATCH, state.filtered.length - end)} more songs`;
+  const paged = isAll && songBatchObserver !== null;
+  const total = state.filtered.length;
+  const end = paged ? Math.min(state.songLimit, total) : total;
+  const rows = $("#track-rows");
+  songBatchObserver?.disconnect();
+  nextSongBatchTrigger?.remove();
+  nextSongBatchTrigger = null;
+  if (!start) {
+    mosaicTiles.replaceChildren();
+    rows.replaceChildren();
+  }
+  let previousMosaicRows = 0;
   if (mosaic) {
-    if (!start) $("#track-rows").replaceChildren();
-    renderMosaic(start, end);
+    // Pack the whole result set once, but mount tiles in batches, without
+    // seams or moving previously rendered tiles as more songs load.
+    if (!start) {
+      mosaicColumns = updateMosaicWidth();
+      mosaicLayout = packMosaic(state.filtered.map((song) => mosaicTileSize(listenScoreOf(song.id))), mosaicColumns);
+      mosaicCursor = mosaicRows = 0;
+    }
+    previousMosaicRows = mosaicRows;
+    renderMosaic(end - start);
   } else {
-    if (!start) $("#song-mosaic").replaceChildren();
-    renderRows(start, end);
+    const step = paged ? SONG_BATCH : end;
+    for (let i = start; i < end; i += step) {
+      const segment = document.createElement("div");
+      segment.className = "song-segment";
+      renderRows(segment, i, Math.min(i + step, end));
+      rows.appendChild(segment);
+    }
+  }
+  if (end < total) {
+    // Observe the whole last quarter so a fast scroll past the 75% point still loads.
+    nextSongBatchTrigger = document.createElement("div");
+    nextSongBatchTrigger.className = "song-batch-trigger";
+    nextSongBatchTrigger.setAttribute("aria-hidden", "true");
+    if (mosaic) {
+      const triggerRow = previousMosaicRows + (mosaicRows - previousMosaicRows) * 0.75;
+      nextSongBatchTrigger.style.top = `calc(${triggerRow} * var(--tile-step))`;
+      mosaicTiles.appendChild(nextSongBatchTrigger);
+    } else {
+      rows.lastElementChild.appendChild(nextSongBatchTrigger);
+    }
+    songBatchObserver.observe(nextSongBatchTrigger);
   }
 }
 
@@ -1349,30 +1451,49 @@ function songActionButton(song, className) {
   return b;
 }
 
-function renderMosaic(start, end) {
-  const root = $("#song-mosaic");
-  const frag = document.createDocumentFragment();
-  for (let i = start; i < end; i++) {
-    const song = state.filtered[i];
+function mosaicAction(action, icon, label, name, handler) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.dataset.tileAction = action;
+  button.textContent = icon;
+  button.title = label;
+  button.setAttribute("aria-label", `${label}: ${name}`);
+  button.onclick = handler;
+  return button;
+}
+
+function renderMosaic(limit) {
+  const fragment = document.createDocumentFragment();
+  while (mosaicCursor < mosaicLayout.length) {
+    const { index, row, column, width, height } = mosaicLayout[mosaicCursor];
+    if (index >= 0 && limit === 0) break;
+    mosaicCursor++;
     const tile = document.createElement("div");
+    tile.style.setProperty("--x", column);
+    tile.style.setProperty("--y", row);
+    tile.style.setProperty("--w", width);
+    tile.style.setProperty("--h", height);
+    mosaicRows = Math.max(mosaicRows, row + height);
+    fragment.appendChild(tile);
+    if (index < 0) {
+      tile.className = "song-mosaic-fill";
+      tile.setAttribute("aria-hidden", "true");
+      continue;
+    }
+    limit--;
+    const song = state.filtered[index];
     tile.className = "song-tile";
     tile.setAttribute("role", "listitem");
     tile.dataset.songId = song.id;
-    const rating = state.ratings[song.id] || 0;
-    if (rating >= 0.8) tile.classList.add("song-tile-featured");
+    tile.dataset.scoreBand = width;
     if (song.id === state.currentId) tile.classList.add("is-playing");
 
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "song-tile-play";
     const name = song.artist ? `${song.title} — ${song.artist}` : song.title;
-    button.setAttribute("aria-label", `Play ${name}`);
     const info = [name];
     if (song.genre) info.push(song.genre);
-    if (rating) info.push(`${(rating * FILTER_RATING_MAX).toFixed(1)} stars`);
     if (state.offline.has(song.id)) info.push("Available offline");
-    button.title = info.join(" · ");
-    button.onclick = () => play(song.id);
+    tile.title = info.join(" · ");
+    tile.onclick = (e) => { if (!e.target.closest("button")) play(song.id); };
     const art = artEl(song, "song-tile-art");
     art.setAttribute("aria-hidden", "true");
     const caption = document.createElement("span");
@@ -1383,17 +1504,20 @@ function renderMosaic(start, end) {
     const artist = document.createElement("span");
     artist.textContent = song.artist || "";
     caption.append(title, artist);
-    button.append(art, caption);
-    tile.append(button, songActionButton(song, "song-tile-actions"));
-    frag.appendChild(tile);
+    const toolbar = document.createElement("div");
+    toolbar.className = "song-tile-toolbar";
+    toolbar.append(
+      mosaicAction("play", "▶", "Play", name, () => play(song.id)),
+      mosaicAction("next", "⏭︎", "Play next", name, () => enqueue(song.id, true)),
+      mosaicAction("queue", "＋", "Add to queue", name, () => enqueue(song.id, false)),
+    );
+    tile.append(art, caption, toolbar);
   }
-  if (!start) root.replaceChildren(frag);
-  else root.appendChild(frag);
+  mosaicTiles.appendChild(fragment);
+  mosaicTiles.style.setProperty("--mosaic-rows", mosaicRows);
 }
 
-function renderRows(start, end) {
-  const root = $("#track-rows");
-  const frag = document.createDocumentFragment();
+function renderRows(segment, start, end) {
   for (let i = start; i < end; i++) {
     const s = state.filtered[i];
     const row = document.createElement("div");
@@ -1431,9 +1555,8 @@ function renderRows(start, end) {
     genre.className = "genre";
     genre.textContent = s.genre || "";
 
-    const rating = document.createElement("span");
-    rating.className = "rating";
-    if (!s.missing) rating.appendChild(starWidget(s, true));
+    const score = document.createElement("span");
+    appendListenScoreButton(score, s);
 
     const acts = document.createElement("span");
     acts.className = "acts";
@@ -1456,21 +1579,30 @@ function renderRows(start, end) {
     time.className = "time";
     time.textContent = s.duration ? fmtTime(s.duration) : "–";
 
-    row.append(idx, title, genre, rating, acts, time);
+    row.append(idx, title, genre, score, acts, time);
     const activate = (e) => {
       if (e.target.closest("button, a, input")) return;
       play(s.id);
     };
     bindPlayGesture(row, activate);
     row.onkeydown = (e) => { if (e.key === "Enter") activate(e); };
-    frag.appendChild(row);
+    segment.appendChild(row);
   }
-  if (!start) root.replaceChildren(frag);
-  else root.appendChild(frag);
 }
 
 /* ------------------------------ playback ---------------------------- */
 function songById(id) { return state.index.get(id) || (state.playlist && state.playlist.songs.find((s) => s.id === id)); }
+
+function setPlayerVisible(visible) {
+  if (!visible) {
+    if (player.contains(document.activeElement) || nowSheet.contains(document.activeElement)) {
+      $(".brand").focus({ preventScroll: true });
+    }
+    closeNowSheet();
+  }
+  player.inert = !visible;
+  document.documentElement.classList.toggle("player-visible", visible);
+}
 
 function syncPlayIcon() {
   const icon = audio.paused ? "▶" : "❚❚";
@@ -1527,7 +1659,7 @@ function setupMediaSession() {
       audio.currentTime = Math.min(audio.duration || Infinity, audio.currentTime + (d.seekOffset || 10));
     },
     seekto: (d) => { if (typeof d.seekTime === "number") audio.currentTime = d.seekTime; },
-    stop: () => { pausePlayback(); audio.currentTime = 0; },
+    stop: stopPlayback,
   };
   for (const [name, fn] of Object.entries(handlers)) {
     try { navigator.mediaSession.setActionHandler(name, fn); } catch (_) { /* unsupported */ }
@@ -1554,7 +1686,7 @@ function syncNow(song) {
   document.querySelectorAll(".js-now-link").forEach((el) => {
     if (song && song.youtube_url) { el.href = song.youtube_url; el.hidden = false; } else el.hidden = true;
   });
-  rebuildPlayerRating();
+  syncPlayerListenScore();
 }
 
 function recordPlayed(id) {
@@ -1571,6 +1703,8 @@ function recordPlayed(id) {
 let audioGraphCtx = null;
 let audioGraphGain = null;
 let currentGainDb = 0;
+let originalPlaybackUrl = "";
+let playbackRequested = false;
 function ensureAudioGraph() {
   if (IS_IOS || audioGraphGain) return;
   const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -1604,10 +1738,26 @@ function resumeAudioGraph() {
 }
 // Mute the graph on pause to suppress any leftover buffered audio.
 function pausePlayback() {
+  playbackRequested = false;
   if (audioGraphGain) audioGraphGain.gain.value = 0;
   audio.pause();
 }
+// Keep controls available on pause; only a finished or stopped run hides them.
+function finishPlayback() {
+  cancelStopGestures();
+  clearStopAfter();
+  pausePlayback();
+  setPlayerVisible(false);
+}
+function stopPlayback() {
+  stopPreview(false);
+  finishPlayback();
+  audio.currentTime = 0;
+  syncTimes();
+}
 function startPlayback() {
+  stopPreview(false);
+  playbackRequested = true;
   if (IS_IOS) {
     try {
       const session = navigator.audioSession;
@@ -1623,12 +1773,19 @@ function startPlayback() {
 function startAudio(id, { source = null, record = true, autoplay = true } = {}) {
   const song = songById(id);
   if (!song || song.missing) return;
+  cancelStopGestures();
+  clearStopAfter();
   const prev = state.currentId;
+  stopPreview(false);
   state.currentId = id;
   if (source) state.currentSource = source;
   applySongGain(song.gain_db);
   resumeAudioGraph();
-  audio.src = streamUrl(song);
+  const url = playbackUrl(song);
+  const original = streamUrl(song);
+  originalPlaybackUrl = url !== original ? original : "";
+  playbackRequested = false;
+  audio.src = url;
   if (autoplay) startPlayback();
   syncNow(song);
   if (prev !== id && prev) {
@@ -1643,6 +1800,71 @@ function startAudio(id, { source = null, record = true, autoplay = true } = {}) 
   if (queuePanelOpen()) renderQueue();
 }
 
+/* --------------------------- quick preview --------------------------- */
+// Audition a track without touching the queue, autoplay order or "last played":
+// a short throwaway player jumps into the middle of the song and stops itself.
+const PREVIEW_SECONDS = 10;
+const previewAudio = new Audio();
+previewAudio.preload = "none";
+let previewId = null;
+let previewTimer = 0;
+let previewResume = false;
+
+function stopPreview(resume = true) {
+  if (!previewId) return;
+  clearTimeout(previewTimer);
+  previewTimer = 0;
+  previewAudio.onended = null;
+  previewAudio.onerror = null;
+  previewAudio.onloadedmetadata = null;
+  previewAudio.pause();
+  previewAudio.removeAttribute("src");
+  previewId = null;
+  const wasPlaying = previewResume;
+  previewResume = false;
+  if (resume && wasPlaying) startPlayback();
+}
+
+function previewSong(song) {
+  if (!song || song.missing) return;
+  if (previewId === song.id) { stopPreview(); return; }
+  const resume = previewResume || (!audio.paused && !!state.currentId);
+  stopPreview(false);
+  previewId = song.id;
+  previewResume = resume;
+  if (!audio.paused) pausePlayback();
+  const gain = IS_IOS ? 1 : gainFactor(song.gain_db);
+  previewAudio.volume = Math.min(1, audio.volume * gain);
+  previewAudio.onended = () => stopPreview();
+  const original = streamUrl(song);
+  const loadPreview = (url) => {
+    const onError = () => {
+      if (previewAudio.onerror !== onError) return;
+      if (url !== original) loadPreview(original);
+      else stopPreview();
+    };
+    previewAudio.onerror = onError;
+    previewAudio.onloadedmetadata = () => {
+      const dur = previewAudio.duration;
+      // ~1/3 in usually skips the intro without landing on a fade-out.
+      if (isFinite(dur) && dur > PREVIEW_SECONDS) {
+        previewAudio.currentTime = Math.max(0, Math.min(dur * 0.35, dur - PREVIEW_SECONDS));
+      }
+    };
+    previewAudio.src = url;
+    // Start in the click gesture; preload="none" doesn't guarantee metadata
+    // arrives on its own, and mobile browsers may require the gesture to play.
+    previewAudio.play().then(() => {
+      if (previewAudio.onerror === onError) {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(() => stopPreview(), PREVIEW_SECONDS * 1000);
+      }
+    }).catch(onError);
+  };
+  loadPreview(playbackUrl(song));
+  toast(`Previewing “${song.title}” for ${PREVIEW_SECONDS}s`);
+}
+
 function shuffleArray(ids) {
   const a = ids.slice();
   for (let i = a.length - 1; i > 0; i--) {
@@ -1652,15 +1874,11 @@ function shuffleArray(ids) {
   return a;
 }
 
-// Rating-weighted random order (Efraimidis–Spirakis). Unrated songs are
-// neutral (0.5) and weight = 0.4 + rating, so even a 0-rated song stays ~1/3
-// as likely as a 5-star one — a deliberately generous randomness band.
+// Listen Score–weighted random order (Efraimidis–Spirakis). Normalize the
+// percentile so the existing weight curve still runs from 0.25 to 8.25.
 function weightOf(id) {
-  const r = state.ratings[id];
-  if (r === undefined || r === null) return 1.0;      // unrated = neutral
-  // Strong contrast so higher ratings are clearly favoured, while keeping a
-  // generous random band (a 0.4 song is still ~3x an unrated one, a 5★ ~8x).
-  return 0.25 + 8.0 * r;                              // 0 -> 0.25, 1.0 -> 8.25
+  const score = listenScoreOf(id);
+  return score === undefined ? 1 : 0.25 + 8 * (score / LISTEN_SCORE_MAX);
 }
 function smartOrder(ids) {
   return ids
@@ -1753,7 +1971,7 @@ function nextTrack() {
     startAudio(state.queue.shift(), { source: "explicit" });
     return;
   }
-  if (!state.auto.length) { pausePlayback(); return; }
+  if (!state.auto.length) { finishPlayback(); return; }
   if (state.autoPos + 1 < state.auto.length) {
     state.autoPos += 1;
     startAudio(state.auto[state.autoPos], { source: "auto" });
@@ -1764,7 +1982,7 @@ function nextTrack() {
     startAudio(state.auto[0], { source: "auto" });
     return;
   }
-  pausePlayback();
+  finishPlayback();
 }
 
 function prevTrack() {
@@ -2018,33 +2236,82 @@ function renderQueue({ recenter = false } = {}) {
   positionQueueTimeline(offset);
 }
 
+const queuePanel = $("#queue-panel");
+const queueToggle = $("#queue-toggle");
+let queueMode = "closed"; // closed | preview | pinned
+
 function queuePanelOpen() {
-  return !$("#queue-panel").hidden;
+  return queueMode !== "closed";
 }
-function setQueuePanel(open) {
-  const button = $("#queue-toggle");
-  const panel = $("#queue-panel");
-  if (open) closeDrawer();
-  panel.hidden = !open;
-  document.querySelector(".layout").classList.toggle("queue-open", open);
-  button.setAttribute("aria-expanded", String(open));
-  if (open) {
-    renderQueue({ recenter: true });
-    $("#queue-list").focus({ preventScroll: true });
-  } else button.focus({ preventScroll: true });
+function setQueuePanel(mode, { focus = false } = {}) {
+  const wasOpen = queuePanelOpen();
+  const hadFocus = queuePanel.contains(document.activeElement);
+  queueMode = mode;
+  const open = queuePanelOpen();
+  if (open) setPlaylistsOpen(false);
+  queuePanel.hidden = !open;
+  queuePanel.parentElement.classList.toggle("queue-open", open);
+  queuePanel.parentElement.classList.toggle("queue-preview", mode === "preview");
+  queueToggle.setAttribute("aria-expanded", String(open));
+  if (open && !wasOpen) renderQueue({ recenter: true });
+  if (open && focus) $("#queue-list").focus({ preventScroll: true });
+  if (!open && hadFocus) queueToggle.focus({ preventScroll: true });
+}
+
+function pinQueuePreview() {
+  if (queueMode === "preview") setQueuePanel("pinned");
+}
+
+let pointerAtQueueEdge = false;
+const QUEUE_EDGE_PX = 12;
+document.addEventListener("pointermove", (event) => {
+  if (event.pointerType !== "mouse") return;
+  // Leave the persistent player controls alone; the edge above them opens the queue.
+  const atEdge = event.clientX >= document.documentElement.clientWidth - QUEUE_EDGE_PX
+    && !event.target.closest("#player");
+  const enteredEdge = atEdge && !pointerAtQueueEdge;
+  pointerAtQueueEdge = atEdge;
+  if (queueMode === "preview" && !queuePanel.contains(event.target)) {
+    setQueuePanel("closed");
+  } else if (queueMode === "closed" && enteredEdge && !event.buttons &&
+    !$("#playlists-panel:not([hidden]), dialog[open], #modal-root:not([hidden]), #sheet-root:not([hidden]), #context-menu:not([hidden])")) {
+    setQueuePanel("preview");
+  }
+});
+function dismissQueuePreview() {
+  pointerAtQueueEdge = false;
+  if (queueMode === "preview") setQueuePanel("closed");
+}
+document.documentElement.addEventListener("pointerleave", (event) => {
+  if (event.pointerType === "mouse") dismissQueuePreview();
+});
+window.addEventListener("blur", dismissQueuePreview);
+// Scrolling is part of previewing; pin on a click or keyboard focus instead.
+for (const event of ["click", "contextmenu", "focusin"]) {
+  queuePanel.addEventListener(event, pinQueuePreview, { capture: true });
 }
 
 /* --------------------------- playlist ops --------------------------- */
 async function openPlaylist(slug) {
-  closeDrawer();
+  closeLibraryPopup();
+  setPlaylistsOpen(false);
   try {
+    const scoreRevision = listenScoreWriteRevision;
     state.playlist = await api("/api/playlists/" + encodeURIComponent(slug));
+    // Playlist responses are only a subset. Use them for songs we haven't seen
+    // yet, without overwriting the whole-library snapshot with a partial one.
+    if (scoreRevision === listenScoreWriteRevision) {
+      const newScores = state.playlist.songs.filter((s) => !s.missing && !state.listenScores.has(s.id));
+      if (newScores.length) {
+        replaceListenScores([...state.listenScores, ...newScores.map((s) => [s.id, s.listen_score])]);
+      }
+    }
     state.viewType = "playlist";
     state.viewValue = slug;
     state.query = "";
     $("#search").value = "";
     state.sort = "default";
-    $("#sort").value = "default";
+    $("#main").scrollTop = 0;
     apply();
   } catch (e) { toast(e.message, true); }
 }
@@ -2090,7 +2357,6 @@ async function deletePlaylist(pl) {
     if (state.viewType === "playlist") setView("all");
     await reloadPlaylists();
     toast(`Deleted “${pl.name}”`);
-    refreshStatus();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -2116,7 +2382,6 @@ async function addToPlaylist(song) {
       await reloadPlaylists();
       if (state.viewType === "playlist" && state.viewValue === v.slug) await openPlaylist(v.slug);
       toast(`Added to “${pl.name}”`);
-      refreshStatus();
     },
   });
 }
@@ -2220,7 +2485,6 @@ function openAddSongsPicker(pl) {
       close();
       await openPlaylist(pl.slug);
       await reloadPlaylists();
-      refreshStatus();
       toast(`Added ${n} song${n === 1 ? "" : "s"} to “${pl.name}”`);
     } catch (e) {
       ok.disabled = false;
@@ -2237,7 +2501,6 @@ async function patchCurrentPlaylist(ids) {
   await api("/api/playlists/" + encodeURIComponent(pl.slug), { method: "PATCH", body: { songs: ids } });
   await openPlaylist(pl.slug);
   await reloadPlaylists();
-  refreshStatus();
 }
 
 async function moveInPlaylist(id, delta) {
@@ -2271,7 +2534,6 @@ function editSong(song) {
       await reloadPlaylists();
       if (state.viewType === "playlist") await openPlaylist(state.viewValue);
       toast("Song updated");
-      refreshStatus();
     },
   });
 }
@@ -2284,24 +2546,7 @@ async function deleteSong(song) {
     await reloadPlaylists();
     if (state.viewType === "playlist") await openPlaylist(state.viewValue);
     toast("Song removed");
-    refreshStatus();
   } catch (e) { toast(e.message, true); }
-}
-
-/* --------------------------- checkpoint status ---------------------- */
-async function refreshStatus() {
-  let s;
-  try { s = await api("/api/status"); } catch (_) { return; }
-  const dirty = s.dirty || 0;
-  const badge = $("#dirty-badge");
-  if (dirty > 0) {
-    badge.hidden = false;
-    badge.textContent = `● ${dirty} uncommitted change${dirty > 1 ? "s" : ""}`;
-    const auto = s.auto_commit;
-    const next = auto?.eligible_at && new Date(auto.eligible_at * 1000);
-    badge.title = auto?.enabled ? (auto.last_error || (auto.push_pending ? "An automatic checkpoint is waiting to push."
-      : next ? `Next idle checkpoint: ${next.toLocaleString()}` : "Automatic idle checkpoints are enabled.")) : "";
-  } else badge.hidden = true;
 }
 
 /* ------------------------------- admin ------------------------------ */
@@ -2328,6 +2573,73 @@ function renderQuota() {
   document.querySelectorAll(".result .btn.add").forEach((b) => { b.disabled = q.remaining <= 0; });
 }
 
+/* --------------------------- admin verification ---------------------- */
+function renderAdminAuth() {
+  const status = $("#admin-auth-status");
+  const key = $("#admin-key");
+  const verify = $("#admin-verify");
+  const logout = $("#admin-logout");
+  if (!status) return;
+  if (state.adminVerified) {
+    status.textContent = "Verified — new posts from this browser are trusted by Moosic Bot.";
+    status.classList.add("ok");
+    key.hidden = true;
+    verify.hidden = true;
+    logout.hidden = false;
+  } else {
+    status.textContent = state.adminConfigured
+      ? "Not verified. Paste the admin key to trust your posts."
+      : "Admin verification is not configured on this server.";
+    status.classList.remove("ok");
+    key.hidden = false;
+    verify.hidden = false;
+    logout.hidden = true;
+  }
+}
+
+async function loadAdminAuth() {
+  try {
+    const r = await api("/api/admin/session");
+    state.adminVerified = !!r.verified;
+    state.adminConfigured = r.configured !== false;
+  } catch (_) {
+    state.adminVerified = false;
+  }
+  renderAdminAuth();
+}
+
+async function verifyAdmin() {
+  const input = $("#admin-key");
+  const value = input.value.trim();
+  if (!value) { input.focus(); return; }
+  const btn = $("#admin-verify");
+  btn.disabled = true;
+  btn.textContent = "Verifying…";
+  try {
+    await api("/api/admin/verify", { method: "POST", body: { key: value } });
+    input.value = "";
+    state.adminVerified = true;
+    renderAdminAuth();
+    await reloadSuggestions();
+    toast("Verified as admin");
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Verify";
+  }
+}
+
+async function logoutAdmin() {
+  try {
+    await api("/api/admin/logout", { method: "POST" });
+  } catch (_) { /* clearing the cookie locally is still useful */ }
+  state.adminVerified = false;
+  renderAdminAuth();
+  await reloadSuggestions();
+  toast("Signed out of admin");
+}
+
 /* --------------------- search (library + YouTube) -------------------- */
 function normText(s) {
   return (s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
@@ -2335,20 +2647,53 @@ function normText(s) {
 function songKey(s) {
   return normText(s.artist).split(" feat")[0].trim() + "|" + normText(s.title);
 }
+
+// Search's in_library flag is boolean. Resolve to a real library ID before
+// showing a score, by video ID first, then by normalized artist and title.
+function searchSongKey(song) {
+  const normalize = (s) => (s || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const artist = normalize(song.artist);
+  return `${artist.split(" feat ")[0] || artist}|${normalize(song.title)}`;
+}
+// True when `a` and `b` are at most one insertion/deletion/substitution apart.
+function withinOneEdit(a, b) {
+  if (a === b) return true;
+  const la = a.length, lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  let i = 0, j = 0, edits = 0;
+  while (i < la && j < lb) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++edits > 1) return false;
+    if (la > lb) i++;
+    else if (lb > la) j++;
+    else { i++; j++; }
+  }
+  return edits + (i < la || j < lb ? 1 : 0) <= 1;
+}
 function fuzzyScore(q, song) {
-  const nq = normText(q);
+  const nq = normText(q).trim();
   if (!nq) return 0;
   const title = normText(song.title);
   const artist = normText(song.artist);
   const album = normText(song.album);
   const hay = `${title} ${artist} ${album}`;
+  const words = hay.split(/[^a-z0-9]+/).filter(Boolean);
   let score = 0;
   if (title === nq) score += 100;
   if (title.startsWith(nq)) score += 60;
   if (title.includes(nq)) score += 40;
   if (artist.includes(nq)) score += 25;
   if (album && album.includes(nq)) score += 15;
-  for (const tok of nq.split(/\s+/).filter(Boolean)) if (hay.includes(tok)) score += 6;
+  for (const tok of nq.split(/\s+/).filter(Boolean)) {
+    if (hay.includes(tok)) { score += 6; continue; }
+    // Typo tolerance: "tayor" still finds Taylor, but one- and two-letter
+    // fragments are too loose to fuzzy-match.
+    if (tok.length >= 3 && words.some((w) => withinOneEdit(tok, w))) {
+      score += 3;
+      continue;
+    }
+    return 0; // every word has to match something, otherwise results get noisy
+  }
   return score;
 }
 function localMatches(q, limit = 8) {
@@ -2397,6 +2742,7 @@ function resultRow({ song, yt, onPlay, action }) {
   sub.textContent = bits.join(" · ");
   main.append(t, sub);
   row.append(thumb, main);
+  if (song) appendListenScoreButton(row, song, { showLabel: true });
   if (action) row.appendChild(action);
   if (onPlay) {
     row.style.cursor = "pointer";
@@ -2426,6 +2772,14 @@ function renderSearchDropdown() {
     a.textContent = s.artist + (s.album ? " · " + s.album : "");
     info.append(t, a);
     item.appendChild(info);
+    const score = listenScoreOf(s.id);
+    if (score !== undefined) {
+      const scoreText = document.createElement("span");
+      scoreText.className = "drop-listen-score";
+      scoreText.textContent = fmtListenScore(score);
+      scoreText.setAttribute("aria-label", `Listen Score: ${scoreText.textContent}`);
+      item.appendChild(scoreText);
+    }
     item.onclick = () => { closeSearchDropdown(); play(s.id); };
     drop.appendChild(item);
   }
@@ -2445,13 +2799,13 @@ function closeSearchDropdown() {
 async function openSearch(q) {
   q = (q || "").trim();
   if (!q) return;
-  closeDrawer();
+  setPlaylistsOpen(false);
   closeSearchDropdown();
   state.searchQuery = q;
   state.searchYt = [];
   state.searchLoading = true;
   $("#search").value = q;
-  setView("search", q);
+  setView("search");
   try {
     const [sd, ad] = await Promise.allSettled([
       api("/api/search?q=" + encodeURIComponent(q) + "&limit=12"),
@@ -2521,9 +2875,16 @@ function renderSearchPage() {
     const p = document.createElement("p"); p.className = "hint";
     p.textContent = "No results."; ybox.appendChild(p);
   }
+  const libraryByVideo = new Map();
+  const libraryByKey = new Map();
+  for (const song of state.index.values()) {
+    if (song.video_id) libraryByVideo.set(song.video_id, song);
+    libraryByKey.set(searchSongKey(song), song);
+  }
   for (const e of yt) {
+    const song = libraryByVideo.get(e.video_id) || libraryByKey.get(e.key) || libraryByKey.get(searchSongKey(e));
     let action;
-    if (e.in_library) {
+    if (song || e.in_library) {
       action = document.createElement("span");
       action.className = "badge best";
       action.textContent = "In library";
@@ -2534,7 +2895,7 @@ function renderSearchPage() {
       if (state.quota && state.quota.remaining <= 0) action.disabled = true;
       action.onclick = () => addFromYt(e, action);
     }
-    ybox.appendChild(resultRow({ yt: e, action }));
+    ybox.appendChild(resultRow({ song, yt: e, action }));
   }
 
   const abox = $("#search-albums");
@@ -2602,7 +2963,6 @@ async function replaceMatch(song) {
       }
     }
     toast(`Replaced → ${r.match.title} (${r.download.downloaded ? "downloaded" : "download failed"})`);
-    refreshStatus();
   } catch (e) {
     toast(e.message, true);
     loadQuota();
@@ -2626,7 +2986,6 @@ async function addFromYt(e, btn) {
     e.in_library = true;
     await reloadLibrary();
     apply();
-    refreshStatus();
   } catch (err) {
     toast(err.message, true);
     if (btn) { btn.classList.remove("busy"); btn.textContent = "Add & download"; }
@@ -2649,7 +3008,6 @@ async function doRefresh() {
     state.quota = r.quota;
     renderQuota();
     await reloadLibrary();
-    refreshStatus();
   } catch (err) {
     toast(err.message, true);
     log.textContent = err.message;
@@ -2659,89 +3017,7 @@ async function doRefresh() {
   }
 }
 
-/* ------------------------------- albums ----------------------------- */
-async function reloadAlbums() {
-  try {
-    const d = await api("/api/albums");
-    state.albums = d.albums || [];
-  } catch (_) {
-    state.albums = [];
-  }
-}
-
-function renderAlbums() {
-  const grid = $("#album-grid");
-  grid.replaceChildren();
-  $("#albums-sub").textContent = `${state.albums.length} albums`;
-  if (!state.albums.length) {
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = "No albums detected yet. Add songs from search, then run album detection.";
-    grid.appendChild(p);
-    return;
-  }
-  for (const a of state.albums) {
-    const card = document.createElement("button");
-    card.className = "album-card";
-    const art = document.createElement("span");
-    art.className = "album-art";
-    paintArt(art, a.album + a.artist);
-    if (a.cover_id) {
-      const img = document.createElement("img");
-      img.src = BASE + "api/cover/" + encodeURIComponent(a.cover_id);
-      img.alt = ""; img.loading = "lazy";
-      img.onerror = () => img.remove();
-      art.appendChild(img);
-    }
-    const nm = document.createElement("strong");
-    nm.textContent = a.album;
-    const sub = document.createElement("span");
-    sub.className = "muted";
-    sub.textContent = `${a.artist} · ${a.count}`;
-    card.append(art, nm, sub);
-    card.onclick = () => openAlbum(a.key);
-    grid.appendChild(card);
-  }
-}
-
-function openAlbum(key) {
-  const a = state.albums.find((x) => x.key === key);
-  if (!a) return;
-  state.album = a;
-  state.sort = "default";
-  $("#sort").value = "default";
-  setView("album", key);
-}
-
-async function albumToPlaylist() {
-  if (!state.album) return;
-  const ids = state.filtered.map((s) => s.id);
-  if (!ids.length) return;
-  const name = state.album.artist ? `${state.album.album} — ${state.album.artist}` : state.album.album;
-  try {
-    const r = await api("/api/playlists", { method: "POST", body: { name, description: "Album" } });
-    await api("/api/playlists/" + encodeURIComponent(r.slug), { method: "PATCH", body: { songs: ids } });
-    await reloadPlaylists();
-    toast(`Created playlist “${name}”`);
-    refreshStatus();
-  } catch (e) { toast(e.message, true); }
-}
-
-async function downloadAlbum() {
-  if (!state.album) return;
-  try {
-    const r = await api("/api/albums/download", {
-      method: "POST",
-      body: { album: state.album.album, artist: state.album.artist },
-    });
-    state.quota = r.quota; renderQuota();
-    toast(`Album download: ${r.summary.downloaded} new`);
-    await reloadLibrary();
-    apply();
-    refreshStatus();
-  } catch (e) { toast(e.message, true); }
-}
-
+/* ----------------------- library and playlists ---------------------- */
 async function addAlbum(a, btn) {
   if (btn) { btn.classList.add("busy"); btn.textContent = "Adding…"; }
   try {
@@ -2750,9 +3026,7 @@ async function addAlbum(a, btn) {
     toast(`Added album “${r.album.title}” — ${r.added} tracks (${r.download.downloaded} downloaded)`);
     a.in_library = true;
     await reloadLibrary();
-    await reloadAlbums();
     apply();
-    refreshStatus();
   } catch (err) {
     toast(err.message, true);
     if (btn) { btn.classList.remove("busy"); btn.textContent = "Add album"; }
@@ -2760,17 +3034,20 @@ async function addAlbum(a, btn) {
   }
 }
 async function reloadLibrary() {
-  const data = await api("/api/library");
+  let scoreRevision, data;
+  // A read started before a successful override may still contain old ranks.
+  do {
+    scoreRevision = listenScoreWriteRevision;
+    data = await api("/api/library");
+  } while (scoreRevision !== listenScoreWriteRevision);
   state.master = data.songs;
   state.index = new Map(data.songs.map((s) => [s.id, s]));
   state.genres = data.genres || {};
-  state.ratings = {};
-  for (const s of data.songs) {
-    if (s.rating !== null && s.rating !== undefined) state.ratings[s.id] = s.rating;
-  }
+  genreGroups = buildGenreGroups();
+  replaceListenScores(data.songs.map((s) => [s.id, s.listen_score]));
   syncGenreSelection();
   indexTags();
-  if (!$("#filter-panel").hidden) renderFilters();
+  if (!$("#filter-panel").hidden) { renderFilters(); positionLibraryPopup(); }
   apply();
   if (queuePanelOpen()) renderQueue();
 }
@@ -2792,7 +3069,7 @@ function syncShuffleUI() {
     el.classList.toggle("is-on", state.shuffle !== "off");
     el.classList.toggle("smart", state.shuffle === "smart");
     el.textContent = state.shuffle === "smart" ? "✨" : "⤨";
-    el.title = state.shuffle === "smart" ? "Smart shuffle (rating-weighted)"
+    el.title = state.shuffle === "smart" ? "Smart shuffle (Listen Score weighted)"
       : state.shuffle === "on" ? "Shuffle" : "Shuffle off";
   });
 }
@@ -2802,7 +3079,7 @@ function toggleShuffle() {
   syncShuffleUI();
   if (state.auto.length) rebuildAuto();
   if (queuePanelOpen()) renderQueue();
-  toast(state.shuffle === "smart" ? "Smart shuffle on — favouring higher-rated songs"
+  toast(state.shuffle === "smart" ? "Smart shuffle on — favouring higher Listen Scores"
     : state.shuffle === "on" ? "Shuffle on" : "Shuffle off");
 }
 
@@ -2824,10 +3101,12 @@ function toggleRepeat() {
 }
 
 function syncStopAfterUI() {
-  document.querySelectorAll(".js-stop-after").forEach((el) => {
+  const help = state.stopAfter ? "Stop after this song is on. Double-click or hold to cancel."
+    : "Double-click or hold to stop after this song.";
+  $("#stop-help").textContent = help;
+  document.querySelectorAll(".js-stop").forEach((el) => {
     el.classList.toggle("is-on", state.stopAfter);
-    el.title = state.stopAfter ? "Stop after this song (on)" : "Stop after this song";
-    el.setAttribute("aria-pressed", state.stopAfter ? "true" : "false");
+    el.title = `Stop. ${help}`;
   });
 }
 function setStopAfter(on) {
@@ -2845,21 +3124,83 @@ function toggleStopAfter() {
   toast(state.stopAfter ? "Stopping after this song" : "Stop after this song cancelled");
 }
 
+function bindStopGestures(button) {
+  const doubleClickMs = 400;
+  const holdMs = 500;
+  let singleTimer = 0, holdTimer = 0, press = null;
+  let secondClick = false, ignoreClick = false;
+  function clearSingle() {
+    clearTimeout(singleTimer);
+    singleTimer = 0;
+  }
+  function release() {
+    clearTimeout(holdTimer);
+    press = null;
+  }
+  function cancel() {
+    clearSingle();
+    secondClick = false;
+    if (press) ignoreClick = true;
+    release();
+  }
+  button.addEventListener("pointerdown", (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    ignoreClick = false;
+    // Reserve the second click on press so the first cannot fire as it releases.
+    secondClick = !!singleTimer;
+    clearSingle();
+    press = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    holdTimer = setTimeout(() => {
+      ignoreClick = true; // browsers can still emit a click on release
+      secondClick = false;
+      toggleStopAfter();
+    }, holdMs);
+  });
+  button.addEventListener("pointerup", (e) => { if (e.pointerId === press?.id) release(); });
+  for (const event of ["pointerleave", "pointercancel"]) {
+    button.addEventListener(event, (e) => { if (e.pointerId === press?.id) cancel(); });
+  }
+  button.addEventListener("pointermove", (e) => {
+    if (e.pointerId === press?.id && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) cancel();
+  });
+  button.addEventListener("click", (e) => {
+    if (e.detail === 0 && !e.pointerType) { stopPlayback(); return; } // keyboard/AT
+    if (ignoreClick) return;
+    if (secondClick || singleTimer) {
+      clearSingle();
+      secondClick = false;
+      toggleStopAfter();
+    } else {
+      // A pointer click stops without waiting for the song, once it isn't a double click.
+      singleTimer = setTimeout(stopPlayback, doubleClickMs);
+    }
+  });
+  return cancel;
+}
+
 document.querySelectorAll(".js-play").forEach((el) => { el.onclick = togglePlay; });
 document.querySelectorAll(".js-next").forEach((el) => { el.onclick = nextTrack; });
 document.querySelectorAll(".js-prev").forEach((el) => { el.onclick = prevTrack; });
 document.querySelectorAll(".js-shuffle").forEach((el) => { el.onclick = toggleShuffle; });
 document.querySelectorAll(".js-repeat").forEach((el) => { el.onclick = toggleRepeat; });
-document.querySelectorAll(".js-stop-after").forEach((el) => { el.onclick = toggleStopAfter; });
+const stopGestureCleanups = Array.from(document.querySelectorAll(".js-stop"), bindStopGestures);
+function cancelStopGestures() { stopGestureCleanups.forEach((cancel) => cancel()); }
+window.addEventListener("blur", cancelStopGestures);
 syncShuffleUI();
 syncRepeatUI();
 syncStopAfterUI();
 
-$("#new-playlist").onclick = newPlaylist;
+$("#new-playlist").onclick = () => {
+  setPlaylistsOpen(false);
+  newPlaylist();
+};
 $("#history-clear").onclick = clearHistory;
 $("#queue-clear").onclick = clearQueue;
-$("#queue-close").onclick = () => setQueuePanel(false);
-$("#queue-toggle").onclick = () => setQueuePanel(!queuePanelOpen());
+$("#queue-close").onclick = () => setQueuePanel("closed");
+queueToggle.onclick = () => {
+  if (queueMode === "pinned") setQueuePanel("closed");
+  else setQueuePanel("pinned", { focus: true });
+};
 $("#queue-jump").onclick = () => {
   positionQueueTimeline();
   $("#queue-list").focus({ preventScroll: true });
@@ -2869,8 +3210,15 @@ new ResizeObserver(() => {
 }).observe($("#queue-list"));
 $("#refresh-assets").onclick = doRefresh;
 $("#export-library").onclick = () => exportScope("library");
+$("#admin-verify").onclick = verifyAdmin;
+$("#admin-logout").onclick = logoutAdmin;
+$("#admin-key").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); verifyAdmin(); }
+});
 
 audio.addEventListener("play", () => {
+  setPlayerVisible(true);
+  playbackRequested = true;
   ensureAudioGraph();
   resumeAudioGraph();
   // Undo the mute applied by pausePlayback().
@@ -2882,14 +3230,31 @@ audio.addEventListener("loadedmetadata", syncTimes);
 audio.addEventListener("timeupdate", syncTimes);
 audio.addEventListener("ended", () => {
   if (state.stopAfter) {
-    setStopAfter(false);
-    pausePlayback();
+    finishPlayback();
     toast("Stopped after this song");
     return;
   }
   if (state.repeat !== "one") nextTrack();
 });
-audio.addEventListener("error", () => { if (state.currentId) toast("Could not play that track", true); });
+audio.addEventListener("error", () => {
+  if (originalPlaybackUrl) {
+    // An old offline save, unavailable encoder, or changed gain shouldn't
+    // strand the queue. Retry the original once, never through Web Audio.
+    const original = originalPlaybackUrl;
+    const resumeAt = audio.currentTime;
+    originalPlaybackUrl = "";
+    audio.src = original;
+    if (resumeAt > 0) {
+      try { audio.currentTime = resumeAt; } catch (_) { /* source is still loading */ }
+    }
+    if (playbackRequested) startPlayback();
+    return;
+  }
+  if (state.currentId) {
+    finishPlayback();
+    toast("Could not play that track", true);
+  }
+});
 
 // Recover the gain graph on platforms that use it. iOS plays directly.
 if (!IS_IOS) {
@@ -2933,33 +3298,29 @@ document.querySelectorAll(".js-vol-icon").forEach((el) => {
 });
 syncVolume();
 
-/* ---------------------- mobile: drawer + sheets --------------------- */
-const drawer = document.querySelector(".sidebar");
-const drawerOverlay = $("#drawer-overlay");
-function openDrawer() {
-  if (queuePanelOpen()) setQueuePanel(false);
-  drawer.classList.add("open");
-  drawerOverlay.hidden = false;
-  $("#menu-btn").setAttribute("aria-expanded", "true");
-  drawer.querySelector(".brand").focus();
-  for (const el of drawer.parentElement.children) if (el !== drawer) el.inert = true;
+/* ---------------------- top bar and mobile sheets ------------------- */
+const playlistsDropdown = $("#playlists-dropdown");
+const playlistsToggle = $("#playlists-toggle");
+const playlistsPanel = $("#playlists-panel");
+function setPlaylistsOpen(open) {
+  if (!open && playlistsPanel.contains(document.activeElement)) {
+    playlistsToggle.focus({ preventScroll: true });
+  }
+  playlistsPanel.hidden = !open;
+  playlistsToggle.setAttribute("aria-expanded", String(open));
+  if (open) closeSearchDropdown();
 }
-function closeDrawer() {
-  if (!drawer.classList.contains("open")) return;
-  const restoreFocus = drawer.contains(document.activeElement);
-  drawer.classList.remove("open");
-  drawerOverlay.hidden = true;
-  $("#menu-btn").setAttribute("aria-expanded", "false");
-  for (const el of drawer.parentElement.children) if (el !== drawer) el.inert = false;
-  if (restoreFocus) $("#menu-btn").focus({ preventScroll: true });
-}
-$("#menu-btn").onclick = () => (drawer.classList.contains("open") ? closeDrawer() : openDrawer());
-$("#drawer-close").onclick = closeDrawer;
-drawerOverlay.onclick = closeDrawer;
-window.matchMedia("(max-width: 820px)").addEventListener("change", (e) => { if (!e.matches) closeDrawer(); });
+playlistsToggle.onclick = () => setPlaylistsOpen(playlistsPanel.hidden);
+document.addEventListener("click", (e) => {
+  if (!playlistsPanel.hidden && !playlistsDropdown.contains(e.target)) setPlaylistsOpen(false);
+});
+playlistsDropdown.addEventListener("focusout", (e) => {
+  if (e.relatedTarget && !playlistsDropdown.contains(e.relatedTarget)) setPlaylistsOpen(false);
+});
+window.addEventListener("popstate", () => setView(location.pathname === ADMIN_PATH ? "admin" : "all"));
 
 const nowSheet = $("#now-sheet");
-function openNowSheet() { if (state.currentId) nowSheet.hidden = false; }
+function openNowSheet() { if (!player.inert) nowSheet.hidden = false; }
 function closeNowSheet() { nowSheet.hidden = true; }
 $("#expand").onclick = openNowSheet;
 $("#ns-close").onclick = closeNowSheet;
@@ -2974,9 +3335,10 @@ $("#now-open").onclick = (e) => {
 
 function songMenuItems(song, restoreFocus) {
   const items = [
-    { type: "rating", song },
+    { type: "listen-score" },
     { type: "volume", song },
     { label: "Play", fn: () => play(song.id) },
+    { label: `Preview ${PREVIEW_SECONDS}s`, fn: () => previewSong(song) },
     { label: "Play next", fn: () => enqueue(song.id, true) },
     { label: "Add to queue", fn: () => enqueue(song.id, false) },
     { label: "Add to playlist", fn: () => addToPlaylist(song) },
@@ -3006,13 +3368,11 @@ function songMenuItems(song, restoreFocus) {
   return items;
 }
 
-function menuRating(song) {
-  const row = document.createElement("div");
-  row.className = "menu-rating";
-  const label = document.createElement("span");
-  label.textContent = "Rate";
-  row.append(label, starWidget(song, false));
-  return row;
+function appendMenuListenScore(menu, song, closeMenu, restoreFocus) {
+  const box = document.createElement("div");
+  box.className = "menu-listen-score";
+  appendListenScoreButton(box, song, { showLabel: true, closeMenu, restoreFocus });
+  if (box.childElementCount) menu.appendChild(box);
 }
 
 const fmtDb = (db) => {
@@ -3026,9 +3386,12 @@ async function saveSongGain(song, body, valueEl, sliderEl) {
     const r = await api(`/api/volume/${encodeURIComponent(song.id)}`,
                         { method: "PUT", body });
     song.gain_db = r.gain_db;
+    const indexed = state.index.get(song.id);
+    if (indexed) indexed.gain_db = r.gain_db;
     if (sliderEl) sliderEl.value = String(r.gain_db ?? 0);
     if (valueEl) valueEl.textContent = fmtDb(r.gain_db);
-    if (state.currentId === song.id) applySongGain(song.gain_db);
+    if (!IS_IOS && state.currentId === song.id) applySongGain(song.gain_db);
+    if (IS_IOS && state.offline.has(song.id)) cacheTrack(song).catch(() => {});
   } catch (err) {
     toast(err.message, true);
   }
@@ -3077,7 +3440,7 @@ function closeActionSheet() {
 }
 function openActionSheet(song, trigger) {
   const restoreFocus = () => trigger.getClientRects().length ? trigger
-    : songControl(song.id, ".song-tile-actions, .kebab") || $("#filter-toggle");
+    : songControl(song.id, ".kebab, [data-tile-action=play]") || $("#filter-toggle");
   sheetReturnFocus = restoreFocus;
   const panel = $("#sheet-panel");
   panel.replaceChildren();
@@ -3099,7 +3462,7 @@ function openActionSheet(song, trigger) {
     panel.appendChild(chips);
   }
   for (const it of songMenuItems(song, restoreFocus)) {
-    if (it.type === "rating") { panel.appendChild(menuRating(it.song)); continue; }
+    if (it.type === "listen-score") { appendMenuListenScore(panel, song, closeActionSheet, restoreFocus); continue; }
     if (it.type === "volume") { panel.appendChild(menuVolume(it.song)); continue; }
     const b = document.createElement("button");
     b.className = "sheet-item" + (it.danger ? " danger" : "");
@@ -3118,21 +3481,27 @@ function openActionSheet(song, trigger) {
 $("#sheet-backdrop").onclick = closeActionSheet;
 
 /* right-click song menu */
-function closeContextMenu() {
+let contextMenuReturnFocus = null;
+function closeContextMenu(restoreFocus = false) {
   const m = $("#context-menu");
   m.hidden = true;
   m.replaceChildren();
+  if (restoreFocus === true) contextMenuReturnFocus?.()?.focus({ preventScroll: true });
+  contextMenuReturnFocus = null;
 }
-function openContextMenu(song, x, y) {
+function openContextMenu(song, x, y, trigger) {
   const menu = $("#context-menu");
   menu.replaceChildren();
-  for (const it of songMenuItems(song, () => songControl(song.id, ".song-tile-actions, .kebab"))) {
-    if (it.type === "rating") { menu.appendChild(menuRating(it.song)); continue; }
+  const restoreFocus = () => trigger?.getClientRects().length ? trigger
+    : songControl(song.id, ".kebab, [data-tile-action=play]");
+  contextMenuReturnFocus = trigger ? restoreFocus : null;
+  for (const it of songMenuItems(song, restoreFocus)) {
+    if (it.type === "listen-score") { appendMenuListenScore(menu, song, closeContextMenu, restoreFocus); continue; }
     if (it.type === "volume") { menu.appendChild(menuVolume(it.song)); continue; }
     const b = document.createElement("button");
     b.className = "sheet-item" + (it.danger ? " danger" : "");
     b.textContent = it.label;
-    b.onclick = async () => { closeContextMenu(); await it.fn(); };
+    b.onclick = async () => { closeContextMenu(true); await it.fn(); };
     menu.appendChild(b);
   }
   menu.hidden = false;
@@ -3141,7 +3510,63 @@ function openContextMenu(song, x, y) {
   const r = menu.getBoundingClientRect();
   menu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + "px";
   menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + "px";
+  if (trigger) menu.querySelector("button")?.focus({ preventScroll: true });
 }
+
+mosaicTiles.addEventListener("keydown", (e) => {
+  if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+  const song = songById(e.target.closest(".song-tile")?.dataset.songId);
+  if (!song) return;
+  e.preventDefault();
+  const r = e.target.getBoundingClientRect();
+  openContextMenu(song, r.left, r.bottom, e.target);
+});
+
+// Preserve access to the same context menu on touch browsers that don't
+// dispatch contextmenu for long presses on a cover.
+let mosaicPress = null;
+let heldMosaicTile = null;
+function clearMosaicPress() {
+  clearTimeout(mosaicPress?.timer);
+  mosaicPress = null;
+}
+mosaicTiles.addEventListener("pointerdown", (e) => {
+  if (!e.isPrimary) return;
+  heldMosaicTile = null;
+  const tile = e.target.closest(".song-tile");
+  if (e.pointerType !== "touch" || !tile || e.target.closest("button")) return;
+  const { clientX: x, clientY: y, pointerId: id } = e;
+  mosaicPress = { id, x, y, timer: setTimeout(() => {
+    clearMosaicPress();
+    const song = tile.isConnected && songById(tile.dataset.songId);
+    if (!song) return;
+    heldMosaicTile = tile;
+    openContextMenu(song, x, y);
+  }, 500) };
+});
+mosaicTiles.addEventListener("pointermove", (e) => {
+  if (mosaicPress?.id === e.pointerId && Math.hypot(e.clientX - mosaicPress.x, e.clientY - mosaicPress.y) > 10) {
+    clearMosaicPress();
+  }
+});
+for (const event of ["pointerup", "pointercancel"]) {
+  mosaicTiles.addEventListener(event, (e) => { if (mosaicPress?.id === e.pointerId) clearMosaicPress(); });
+}
+mosaicTiles.addEventListener("contextmenu", (e) => {
+  if (mosaicPress) {
+    heldMosaicTile = e.target.closest(".song-tile");
+    clearMosaicPress();
+  } else if (heldMosaicTile?.contains(e.target)) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+});
+mosaicTiles.addEventListener("click", (e) => {
+  if (e.detail && heldMosaicTile?.contains(e.target)) {
+    e.stopPropagation(); // don't play or immediately dismiss the menu on release
+    heldMosaicTile = null;
+  }
+}, true);
 
 document.addEventListener("contextmenu", (e) => {
   const row = e.target.closest("[data-song-id]");
@@ -3160,14 +3585,15 @@ document.addEventListener("contextmenu", (e) => {
   closeContextMenu();
 });
 
+$("#back-home").onclick = () => {
+  goHome();
+  $(".brand").focus({ preventScroll: true });
+};
 document.querySelectorAll("button[data-view]").forEach((b) =>
   b.onclick = () => {
-    if (b.dataset.view === "all") {
-      state.query = "";
-      $("#search").value = "";
-      closeSearchDropdown();
-    }
+    if (b.dataset.view === "all") return goHome();
     setView(b.dataset.view);
+    if (b.dataset.view === "shortcuts") $("#shortcuts-title").focus({ preventScroll: true });
   });
 
 if (suggestionAuthor()) $("#suggestion-author").value = suggestionAuthor();
@@ -3195,7 +3621,6 @@ $("#suggestion-form").addEventListener("submit", async (e) => {
     state.suggestionsLoaded = false;
     textEl.value = "";
     await reloadSuggestions();
-    refreshStatus();
     toast("Posted — thanks!");
     textEl.focus();
   } catch (err) {
@@ -3220,50 +3645,99 @@ search.addEventListener("blur", () => setTimeout(closeSearchDropdown, 180));
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".search-wrap")) closeSearchDropdown();
   if (!e.target.closest("#context-menu")) closeContextMenu();
+  if (!e.target.closest(".library-popup, .library-popup-toggle")) closeLibraryPopup();
 });
-window.addEventListener("scroll", closeContextMenu, true);
+window.addEventListener("scroll", (e) => {
+  if (e.target !== $("#context-menu")) closeContextMenu();
+}, true);
 window.addEventListener("resize", closeContextMenu);
+
+let libraryPopup = null;
+function closeLibraryPopup(restoreFocus = false) {
+  if (!libraryPopup) return;
+  const { trigger, panel } = libraryPopup;
+  libraryPopup = null;
+  panel.hidden = true;
+  trigger.setAttribute("aria-expanded", "false");
+  if (restoreFocus) trigger.focus({ preventScroll: true });
+}
+function positionLibraryPopup() {
+  if (!libraryPopup) return;
+  const { trigger, panel } = libraryPopup;
+  const main = $("#main").getBoundingClientRect();
+  const header = $(".topbar").getBoundingClientRect();
+  const anchor = trigger.getBoundingClientRect();
+  const gap = 8;
+  const top = header.bottom + gap;
+  const bottom = Math.min(main.bottom, window.innerHeight) - gap;
+  if (anchor.bottom <= header.bottom || anchor.top >= bottom) {
+    closeLibraryPopup();
+    return;
+  }
+  panel.style.setProperty("--popup-room", `${main.width - 2 * gap}px`);
+  const below = bottom - anchor.bottom - gap;
+  const above = anchor.top - gap - top;
+  const placeBelow = panel.scrollHeight + 2 <= below || below >= above;
+  panel.style.maxHeight = `${Math.max(0, placeBelow ? below : above)}px`;
+  panel.style.top = `${placeBelow ? anchor.bottom + gap : anchor.top - gap - panel.offsetHeight}px`;
+  panel.style.left = `${Math.max(main.left + gap, Math.min(anchor.right - panel.offsetWidth, main.right - panel.offsetWidth - gap))}px`;
+}
+function toggleLibraryPopup(trigger, panel, prepare) {
+  if (libraryPopup?.trigger === trigger) { closeLibraryPopup(true); return; }
+  closeLibraryPopup();
+  libraryPopup = { trigger, panel };
+  panel.hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  prepare?.();
+  panel.scrollTop = 0;
+  positionLibraryPopup();
+  (panel.querySelector('input[type="radio"]:checked') || panel).focus({ preventScroll: true });
+}
+$("#main").addEventListener("scroll", positionLibraryPopup, { passive: true });
+window.addEventListener("resize", positionLibraryPopup);
+new ResizeObserver(positionLibraryPopup).observe($("#main"));
+$("#sort-toggle").onclick = (e) => toggleLibraryPopup(e.currentTarget, $("#sort-panel"));
 $("#sort").addEventListener("change", (e) => { state.sort = e.target.value; apply(); });
+$("#sort").addEventListener("click", (e) => {
+  if (e.target.matches('input[type="radio"]') && e.detail) closeLibraryPopup(true);
+});
+$("#sort").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); closeLibraryPopup(true); }
+});
+
+function shownTrackIds() { return state.filtered.map((song) => song.id); }
+$("#library-play").onclick = () => { const ids = shownTrackIds(); play(ids[0], ids); };
+$("#library-shuffle").onclick = () => playOrder(shuffleArray(shownTrackIds()));
+$("#library-queue").onclick = () => enqueueList(shownTrackIds());
+$("#library-shuffle-queue").onclick = () => enqueueList(shuffleArray(shownTrackIds()));
 $("#tag-shown").onclick = tagShownSongs;
 $("#layout-toggle").onclick = () => {
   state.libraryLayout = usesMosaic() ? "list" : "mosaic";
   try { localStorage.setItem(LAYOUT_KEY, state.libraryLayout); } catch (_) { /* private mode */ }
   renderLibrarySongs();
 };
-$("#show-more-songs").onclick = () => {
-  const start = state.songLimit;
-  state.songLimit += SONG_BATCH;
-  renderLibrarySongs(start);
-  const selector = usesMosaic() ? "#song-mosaic .song-tile" : "#track-rows .track";
-  const firstNew = $(`${selector}:nth-child(${start + 1})`);
-  (usesMosaic() ? firstNew?.querySelector(".song-tile-play") : firstNew)?.focus();
-};
 
-// Rating is a dual-thumb range: keep min <= max by nudging the other handle,
+// Keep the Listen Score minimum <= maximum by nudging the other handle,
 // then update the rows at most once per animation frame while dragging.
 let filterApplyRaf = 0;
 function scheduleFilterApply() {
   if (filterApplyRaf) return;
   filterApplyRaf = requestAnimationFrame(() => { filterApplyRaf = 0; apply(); });
 }
-function onRatingRangeInput(which) {
-  const minEl = $("#filter-rating-min");
-  const maxEl = $("#filter-rating-max");
-  let lo = Number(minEl.value);
-  let hi = Number(maxEl.value);
+function onListenScoreRangeInput(which) {
+  let lo = $("#filter-listen-score-min").valueAsNumber;
+  let hi = $("#filter-listen-score-max").valueAsNumber;
   if (lo > hi) {
     if (which === "min") hi = lo;
     else lo = hi;
   }
-  state.filters.ratingMin = lo;
-  state.filters.ratingMax = hi;
-  minEl.value = String(lo);
-  maxEl.value = String(hi);
+  state.filters.listenScoreMin = lo;
+  state.filters.listenScoreMax = hi;
   syncFilterUI();
   scheduleFilterApply();
 }
-$("#filter-rating-min").addEventListener("input", () => onRatingRangeInput("min"));
-$("#filter-rating-max").addEventListener("input", () => onRatingRangeInput("max"));
+$("#filter-listen-score-min").addEventListener("input", () => onListenScoreRangeInput("min"));
+$("#filter-listen-score-max").addEventListener("input", () => onListenScoreRangeInput("max"));
 $("#filter-invert").addEventListener("click", () => {
   state.filters.invert = !state.filters.invert;
   apply();
@@ -3282,18 +3756,12 @@ $("#filter-tags-all").onclick = () => {
 };
 $("#filter-tags-none").onclick = () => { state.filters.tags.clear(); apply(); };
 $("#filter-tag-search").oninput = renderTagFilters;
-$("#filter-toggle").addEventListener("click", () => {
-  const panel = $("#filter-panel");
-  const open = panel.hidden;
-  panel.hidden = !open;
-  $("#filter-toggle").setAttribute("aria-expanded", String(open));
-  if (open) { renderTagFilters(); renderFilters(); }
-});
+$("#filter-toggle").onclick = (e) => toggleLibraryPopup(e.currentTarget, $("#filter-panel"), renderFilters);
 $("#filter-clear").addEventListener("click", clearFilters);
 syncFilterUI();
 
 document.addEventListener("keydown", (e) => {
-  if (e.defaultPrevented || $("#tag-dialog").open) return;
+  if (e.defaultPrevented || $("#tag-dialog").open || $("#listen-score-dialog").open) return;
   const typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || document.activeElement.isContentEditable;
   if (!$("#sheet-root").hidden) {
     if (e.key === "Escape") closeActionSheet();
@@ -3310,21 +3778,17 @@ document.addEventListener("keydown", (e) => {
     }
     return;
   }
-  if (e.key === "/" && !typing) { e.preventDefault(); search.focus(); return; }
   if (e.key === "Escape") {
-    if (!$("#context-menu").hidden) { closeContextMenu(); return; }
-    if (drawer.classList.contains("open")) { closeDrawer(); return; }
-    if (queuePanelOpen()) { setQueuePanel(false); return; }
-    const panel = $("#filter-panel");
-    if (panel && !panel.hidden) {
-      panel.hidden = true;
-      $("#filter-toggle").setAttribute("aria-expanded", "false");
-      $("#filter-toggle").focus();
-    }
+    if (!$("#context-menu").hidden) { closeContextMenu(true); return; }
+    if (!playlistsPanel.hidden) { setPlaylistsOpen(false); return; }
+    if (libraryPopup) { e.preventDefault(); closeLibraryPopup(true); return; }
+    if (queuePanelOpen()) { setQueuePanel("closed"); return; }
   }
-  if (typing) return;
+  if (libraryPopup?.panel.contains(e.target)) return;
+  if (typing || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "/") { e.preventDefault(); search.focus(); return; }
   if (e.code === "Space" && e.target.closest("button, a, summary")) return;
-  if (e.code === "Space") { e.preventDefault(); $("#play").click(); }
+  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
   else if (e.key === "ArrowRight") audio.currentTime += 5;
   else if (e.key === "ArrowLeft") audio.currentTime -= 5;
   else if (e.key === "n") nextTrack();
@@ -3352,6 +3816,15 @@ async function registerServiceWorker() {
 function streamUrl(song) {
   return new URL(BASE + "api/stream/" + encodeURIComponent(song.id), location.origin).href;
 }
+function playbackUrl(song) {
+  const original = streamUrl(song);
+  const gain = Number(song.gain_db);
+  if (!IS_IOS || !song.audio_revision || !Number.isFinite(gain) || !gain) return original;
+  const url = new URL(original);
+  url.search = new URLSearchParams({ leveled: "1", rev: song.audio_revision,
+    gain: Math.max(-24, Math.min(24, gain)).toFixed(2) });
+  return url.href;
+}
 // Ask the service worker to evict cached bytes for URLs whose backing file
 // changed (match replacement, retag). Resolves even if no SW is controlling
 // the page, so callers can await it unconditionally.
@@ -3376,7 +3849,7 @@ async function cacheTrack(song) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => { swPending.delete(reqId); resolve(false); }, 90000);
     swPending.set(reqId, (ok) => { clearTimeout(timer); resolve(ok); });
-    target.postMessage({ type: "CACHE_TRACK", url: streamUrl(song), id: song.id, reqId });
+    target.postMessage({ type: "CACHE_TRACK", url: playbackUrl(song), id: song.id, reqId });
   });
 }
 function setOffline(id, on) {
@@ -3435,48 +3908,6 @@ function exportScope(scope, id) {
   a.remove();
   toast("Preparing export… unzip it on a Mac, then Music → File → Add to Library");
 }
-function showInfo(title, lines) {
-  const root = $("#modal-root");
-  root.hidden = false;
-  root.innerHTML = "";
-  const box = document.createElement("div");
-  box.className = "modal";
-  box.setAttribute("role", "dialog");
-  box.setAttribute("aria-modal", "true");
-  box.setAttribute("aria-labelledby", "info-title");
-  const h = document.createElement("h3");
-  h.id = "info-title";
-  h.textContent = title;
-  const body = document.createElement("div");
-  body.className = "info-body";
-  for (const line of lines) {
-    const p = document.createElement("p");
-    p.textContent = line;
-    body.appendChild(p);
-  }
-  const actions = document.createElement("div");
-  actions.className = "modal-actions";
-  const close = document.createElement("button");
-  close.className = "btn btn-primary";
-  close.textContent = "Close";
-  const onKey = (e) => {
-    if (e.key === "Escape") { e.stopPropagation(); dismiss(); }
-    if (e.key === "Tab") e.preventDefault();
-  };
-  const dismiss = () => {
-    root.removeEventListener("keydown", onKey);
-    root.hidden = true;
-    root.innerHTML = "";
-    $("#ios-help").focus();
-  };
-  root.addEventListener("keydown", onKey);
-  close.onclick = dismiss;
-  root.onclick = (e) => { if (e.target === root) dismiss(); };
-  actions.appendChild(close);
-  box.append(h, body, actions);
-  root.appendChild(box);
-  close.focus();
-}
 function setupInstallBanner() {
   const standalone = window.navigator.standalone === true
     || window.matchMedia("(display-mode: standalone)").matches;
@@ -3487,25 +3918,19 @@ function setupInstallBanner() {
     localStorage.setItem("moosic.installDismissed", "1");
     $("#install-banner").hidden = true;
   };
-  $("#ios-help").onclick = () => showInfo("Listen on iPhone / Apple Music", [
-    "Add to Home Screen: open this site in Safari → Share → “Add to Home Screen”. It runs full-screen and keeps your playlists and ratings.",
-    "Listen offline: use “Save offline” on a song, album or playlist (or the ⋮ menu). Cached tracks play without a connection.",
-    "Apple Music: Apple Music can't import files from Safari. Tap “Export for Apple Music” on an album/playlist, then on a Mac unzip it and use Music → File → Add to Library. With an Apple Music subscription and Sync Library enabled, the tracks appear on your iPhone.",
-    "Apple Music streaming tracks are DRM-protected and can't be downloaded into Moosic — only your own files are in scope.",
-  ]);
 }
 
 /* ------------------------------- boot ------------------------------- */
 (async function boot() {
+  if (state.viewType === "admin") showView("admin-panel");
   try {
     await reloadLibrary();
     await reloadPlaylists();
   } catch (e) { toast("Failed to load library: " + e.message, true); }
+  await loadAdminAuth();
   registerServiceWorker();
   setupMediaSession();
   setupInstallBanner();
-  const last = localStorage.getItem("moosic.last");
+  const last = state.viewType === "all" && localStorage.getItem("moosic.last");
   if (last && state.index.has(last)) play(last);
-  refreshStatus();
-  setInterval(refreshStatus, 15000);
 })();

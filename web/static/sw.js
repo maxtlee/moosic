@@ -1,12 +1,13 @@
 /* Moosic service worker — app shell + offline audio cache (Range-aware).
  *
- * - App shell / static assets: cached (stale-while-revalidate).
+ * - App shell: network-first; static assets: stale-while-revalidate.
  * - Covers: cache-first (immutable).
  * - Audio: explicit "save offline" caches the full MP3; playback Range
  *   requests are served as 206 slices from that cache. Opportunistic caching
- *   only happens for full (non-Range) audio fetches. Capped at MAX_AUDIO.
+ *   only happens for full (non-Range) audio fetches. New writes are capped at
+ *   MAX_AUDIO; previous live entries remain readable as a fallback.
  */
-const VERSION = "v15-mosaic-sort";
+const VERSION = "v28-mosaic-sizing";
 const SHELL = `moosic-shell-${VERSION}`;
 const STATIC_CACHE = `moosic-static-${VERSION}`;
 // Audio is a durable cache, independent of the app shell. Reuse GitHub's
@@ -21,10 +22,14 @@ const scopeURL = new URL(self.registration.scope);
 const abs = (p) => new URL(p, scopeURL).href;
 const SHELL_URLS = [
   "./", "manifest.webmanifest", "apple-touch-icon.png", "favicon.svg",
-  "favicon.gif", "favicon-32.png",
-  "static/icon-192.png", "static/icon-512.png",
+  "favicon-32.png", "static/icon-512.png",
 ];
-const STATIC_URLS = ["static/style.css?v=20261222-mosaic-sort", "static/app.js?v=20261222-mosaic-sort"];
+// These cache keys must match the asset URLs in index.html.
+const STATIC_URLS = [
+  "static/style.css?v=20261222-mosaic-sizing", "static/mosaic.js?v=20261222-mosaic-sizing",
+  "static/app.js?v=20261222-mosaic-sizing",
+  "favicon.gif?v=20261106b", "static/icon-192.png",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
@@ -114,6 +119,7 @@ function parseRange(header, size) {
 
 async function audioHandler(req) {
   const cache = await caches.open(AUDIO);
+  // Include the query: original and each leveled revision have different bytes.
   const cachedResp = await cache.match(req.url) || await caches.match(req.url, { cacheName: LIVE_AUDIO });
   const rangeHeader = req.headers.get("range");
 
@@ -145,7 +151,7 @@ async function audioHandler(req) {
   // responses can't be stored); a full fetch is cached opportunistically.
   if (rangeHeader) return fetch(req);
   const resp = await fetch(req);
-  if (resp.ok) {
+  if (resp.status === 200) {
     try { await storeAudio(req.url, resp.clone()); } catch (_) { /* playback still works */ }
   }
   return resp;
@@ -164,11 +170,11 @@ async function storeAudio(url, resp) {
   await trim(AUDIO, MAX_AUDIO);
 }
 
-async function deleteCachedUrls(names, urls) {
+async function deleteCachedUrls(names, urls, options) {
   for (const name of names) {
     if (!await caches.has(name)) continue;
     const cache = await caches.open(name);
-    for (const url of urls) await cache.delete(url);
+    for (const url of urls) await cache.delete(url, options);
   }
 }
 
@@ -190,7 +196,8 @@ self.addEventListener("message", (event) => {
       }
     })());
   } else if (data.type === "UNCACHE_TRACK") {
-    event.waitUntil(deleteCachedUrls(AUDIO_CACHES, [data.url]));
+    // Remove the original and every leveled revision from both audio caches.
+    event.waitUntil(deleteCachedUrls(AUDIO_CACHES, [data.url], { ignoreSearch: true }));
   } else if (data.type === "UNCACHE_URLS") {
     // Evict both audio and cover bytes for URLs whose file changed under the
     // same song id (a wrong-match replacement keeps the id but swaps the MP3
@@ -198,7 +205,10 @@ self.addEventListener("message", (event) => {
     // reloads the <audio> element / re-renders covers.
     event.waitUntil((async () => {
       const urls = Array.isArray(data.urls) ? data.urls : [];
-      await deleteCachedUrls([...AUDIO_CACHES, COVERS], urls);
+      await Promise.all([
+        deleteCachedUrls(AUDIO_CACHES, urls, { ignoreSearch: true }),
+        deleteCachedUrls([COVERS], urls),
+      ]);
       reply({ type: "UNCACHED", reqId: data.reqId, ok: true });
     })());
   } else if (data.type === "IS_CACHED") {

@@ -3,7 +3,8 @@
 
 Measures each downloaded MP3 with ffmpeg's EBU R128 loudness filter and stores
 a playback gain (dB) in ``$MOOSIC_DATA/gains.json``. The web player applies the
-gain in a Web Audio node, so the files themselves are never rewritten and
+gain through Web Audio or a separate server-rendered playback copy on iOS, so
+the original files are never rewritten and
 manual overrides are preserved (re-running without ``--force`` only fills
 songs that have no gain yet).
 

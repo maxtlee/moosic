@@ -13,147 +13,146 @@
   <link rel="icon" type="image/gif" href="favicon.gif?v=20261106b">
   <link rel="apple-touch-icon" href="apple-touch-icon.png?v=20261106b">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="static/style.css?v=20261222-mosaic-sort">
+  <link rel="stylesheet" href="static/style.css?v=20261222-mosaic-sizing">
 </head>
 <body>
   <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="Library navigation">
-      <div class="side-brand">
-        <button class="brand" type="button" data-view="all" aria-label="Moosic — All Songs" aria-current="page">
-          <span class="brand-mark" aria-hidden="true">♪</span> Moosic
-        </button>
-        <button id="drawer-close" class="mini-btn drawer-close" type="button" aria-label="Close menu">✕</button>
-      </div>
-
-      <nav class="nav" aria-label="More library pages">
-        <details id="nav-more">
-          <summary class="nav-item">More</summary>
-          <button class="nav-item" type="button" data-view="albums">Albums</button>
-          <button class="nav-item" type="button" data-view="admin">Admin</button>
-        </details>
-      </nav>
-
-      <div class="side-block">
-        <div class="side-head">
-          <h3>Playlists</h3>
-          <button id="new-playlist" class="mini-btn" title="New playlist">＋</button>
-        </div>
-        <ul id="playlist-list" class="playlist-list"></ul>
-      </div>
-
-      <div class="side-block">
-        <h3>Genres</h3>
-        <ul id="genre-list" class="genre-list"></ul>
-      </div>
-
-      <div class="side-foot">
-        <div id="side-foot">—</div>
-        <button id="side-suggestions" class="side-link" type="button" data-view="suggestions">Bugs &amp; Suggestions</button>
-        <button id="ios-help" class="side-link" type="button">Listen on iPhone</button>
-      </div>
-    </aside>
-
     <main class="main" id="main">
       <header class="topbar">
-        <button id="menu-btn" class="menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar">☰</button>
-        <button class="brand mobile-brand" type="button" data-view="all" aria-label="Moosic — All Songs" aria-current="page">
-          <span class="brand-mark" aria-hidden="true">♪</span>
-        </button>
+        <div class="home-nav">
+          <button id="back-home" class="btn" type="button" aria-label="Back to home" title="Back to home" hidden>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 12H4m7-7-7 7 7 7"/>
+            </svg>
+          </button>
+          <button class="brand" type="button" data-view="all" aria-label="Moosic — All Songs" aria-current="page">
+            <picture>
+              <source media="(prefers-reduced-motion: reduce)" srcset="static/icon-192.png">
+              <img class="brand-monkey" src="favicon.gif?v=20261106b" width="44" height="44" alt="">
+            </picture>
+            <svg class="brand-bubble" width="86" height="34" viewBox="0 0 86 34" aria-hidden="true">
+              <path d="M22 4h49a13 13 0 0 1 0 26H22a13 13 0 0 1-12-8L2 14l8 1A13 13 0 0 1 22 4Z"/>
+              <text x="47" y="23" text-anchor="middle">Moosic</text>
+            </svg>
+          </button>
+        </div>
+        <div class="playlists-dropdown" id="playlists-dropdown">
+          <button id="playlists-toggle" class="btn" type="button" aria-expanded="false" aria-controls="playlists-panel">Playlists <span aria-hidden="true">▾</span></button>
+          <div id="playlists-panel" class="playlists-panel" role="region" aria-label="Playlists" hidden>
+            <ul id="playlist-list" class="playlist-list"></ul>
+            <button id="new-playlist" class="btn" type="button">＋ New playlist</button>
+          </div>
+        </div>
         <div class="search-wrap">
           <span class="search-icon">⌕</span>
           <input id="search" type="search" placeholder="Search songs, artists, albums…"
                  autocomplete="off" spellcheck="false" aria-label="Search songs, artists, albums">
           <div id="search-drop" class="search-drop" hidden></div>
         </div>
+        <button id="shortcuts-toggle" class="btn" type="button" data-view="shortcuts"
+                aria-controls="shortcuts-view" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="2"/>
+            <path d="M6 9h.5m3.5 0h.5m3.5 0h.5m3.5 0h.5M6 12h.5m3.5 0h.5m3.5 0h.5m3.5 0h.5M8 15h8"/>
+          </svg>
+          <span class="shortcuts-label">Keyboard shortcuts</span>
+        </button>
+        <button id="suggestions-toggle" class="btn" type="button" data-view="suggestions" aria-label="Bugs &amp; Suggestions">
+          <span class="suggestions-label">Bugs &amp; Suggestions</span><span class="suggestions-short" aria-hidden="true">Feedback</span>
+        </button>
         <button id="queue-toggle" class="btn queue-toggle" type="button" aria-expanded="false" aria-controls="queue-panel">Queue</button>
       </header>
 
       <div id="library-view">
-      <section class="hero" id="hero">
-        <div class="hero-art" id="hero-art">♪</div>
+      <h1 class="sr-only" id="library-title">All songs</h1>
+      <section class="hero" id="hero" hidden aria-labelledby="hero-title">
+        <div class="hero-art" id="hero-art" aria-hidden="true">♪</div>
         <div class="hero-copy">
-          <p class="eyebrow">Your library</p>
-          <h1 id="hero-title">All songs</h1>
-          <p class="hero-meta" id="hero-meta">—</p>
+          <h1 id="hero-title"></h1>
+          <p class="hero-meta" id="hero-meta" hidden></p>
         </div>
-        <div class="hero-side">
-          <div class="hero-actions" id="hero-actions"></div>
-          <div class="filter-menu">
-            <div class="library-order-controls">
-              <label class="sort">
-                <span>Sort</span>
-                <select id="sort">
-                  <option value="random">Random</option>
-                  <option value="rating">Rating (high → low)</option>
-                  <option value="default">Playlist / album order</option>
-                  <option value="title">Title</option>
-                  <option value="artist">Artist</option>
-                  <option value="genre">Genre</option>
-                  <option value="duration">Duration</option>
-                </select>
-              </label>
-              <button id="filter-toggle" class="btn filter-toggle" type="button"
-                      aria-expanded="false" aria-controls="filter-panel">Filters ▾</button>
-            </div>
-            <div class="filter-panel" id="filter-panel" hidden>
-              <div class="filter-row">
-                <div class="filter-label">
-                  <span>Genres</span>
-                  <span class="filter-label-actions">
-                    <button id="filter-invert" class="mini-btn filter-invert" type="button"
-                            aria-pressed="false"
-                            title="Invert: show genres NOT in the selection">Invert</button>
-                    <button id="filter-genres-all" class="mini-btn" type="button">All</button>
-                    <button id="filter-genres-none" class="mini-btn" type="button">None</button>
-                  </span>
-                </div>
-                <div id="filter-genre-list" class="filter-genre-list"></div>
-              </div>
-              <div class="filter-row">
-                <div class="filter-label">
-                  <span>Tags</span>
-                  <span class="filter-label-actions">
-                    <button id="filter-tags-all" class="mini-btn" type="button" aria-label="Select all tags">All</button>
-                    <button id="filter-tags-none" class="mini-btn" type="button" aria-label="Deselect all tags">None</button>
-                  </span>
-                </div>
-                <p class="tag-filter-hint muted">Matches any selected tag.</p>
-                <input id="filter-tag-search" class="tag-input" type="search" aria-label="Find a tag" placeholder="Find a tag…" hidden>
-                <div id="filter-tag-list" class="filter-genre-list"></div>
-              </div>
-              <div class="filter-row">
-                <div class="filter-label">
-                  <span>Rating</span>
-                  <span id="filter-rating-label" class="filter-value">0★ – 5★</span>
-                </div>
-                <div class="dual-range" id="filter-rating">
-                  <div class="dual-range-track"><div class="dual-range-fill" id="rating-fill"></div></div>
-                  <input type="range" id="filter-rating-min" min="0" max="5" step="1"
-                         value="0" aria-label="Minimum rating in stars">
-                  <input type="range" id="filter-rating-max" min="0" max="5" step="1"
-                         value="5" aria-label="Maximum rating in stars">
-                </div>
-              </div>
-              <div class="filter-panel-foot">
-                <span id="filter-summary" class="muted"></span>
-                <button id="filter-clear" class="btn" type="button">Reset</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <div class="hero-side hero-actions" id="playlist-actions"></div>
       </section>
 
-      <section class="content">
-        <div class="section-head">
-          <h2 id="view-title">Tracks</h2>
-          <span class="muted" id="view-count"></span>
-          <span class="muted" id="dirty-badge" hidden></span>
-          <div class="library-tools">
-            <button id="tag-shown" class="btn" type="button" disabled>Tag shown songs (0)</button>
-            <button id="layout-toggle" class="btn" type="button" aria-pressed="false">List view</button>
+      <div class="library-tools" role="group" aria-label="Library controls">
+        <div class="library-summary">
+          <span class="muted" id="view-count" aria-live="polite">0/0 tracks</span>
+          <button id="tag-shown" class="btn" type="button" disabled>Tag shown songs</button>
+        </div>
+        <div class="library-controls">
+          <button id="library-play" class="btn" type="button" disabled>Play</button>
+          <button id="library-shuffle" class="btn" type="button" disabled>Shuffle</button>
+          <button id="library-queue" class="btn" type="button" aria-label="Queue shown songs" disabled>Queue</button>
+          <button id="library-shuffle-queue" class="btn" type="button" disabled>Shuffle queue</button>
+          <div class="library-popups">
+          <button id="sort-toggle" class="btn library-popup-toggle" type="button"
+                  aria-expanded="false" aria-controls="sort-panel">Sort <span aria-hidden="true">▾</span></button>
+          <section class="library-popup sort-panel" id="sort-panel" hidden tabindex="-1" aria-labelledby="sort-heading">
+            <h2 class="library-popup-heading" id="sort-heading">Sort by</h2>
+            <div class="sort-options" id="sort" role="radiogroup" aria-labelledby="sort-heading">
+              <label><input name="library-sort" type="radio" value="random" checked> Random</label>
+              <label><input name="library-sort" type="radio" value="listen-score"> Listen Score (high → low)</label>
+              <label id="playlist-sort-option" hidden><input name="library-sort" type="radio" value="default" disabled> Playlist order</label>
+              <label><input name="library-sort" type="radio" value="title"> Title</label>
+              <label><input name="library-sort" type="radio" value="artist"> Artist</label>
+              <label><input name="library-sort" type="radio" value="genre"> Genre</label>
+              <label><input name="library-sort" type="radio" value="duration"> Duration</label>
+            </div>
+          </section>
+          <button id="filter-toggle" class="btn library-popup-toggle" type="button"
+                  aria-expanded="false" aria-controls="filter-panel">Filters <span aria-hidden="true">▾</span></button>
+          <section class="library-popup filter-panel" id="filter-panel" hidden tabindex="-1" aria-labelledby="filter-heading">
+            <h2 class="library-popup-heading" id="filter-heading">Filters</h2>
+            <div class="filter-row">
+              <div class="filter-label">
+                <span>Genres</span>
+                <span class="filter-label-actions">
+                  <button id="filter-invert" class="mini-btn filter-invert" type="button"
+                          aria-pressed="false"
+                          title="Invert: show genres NOT in the selection">Invert</button>
+                  <button id="filter-genres-all" class="mini-btn" type="button">All</button>
+                  <button id="filter-genres-none" class="mini-btn" type="button">None</button>
+                </span>
+              </div>
+              <div id="filter-genre-list" class="filter-genre-list"></div>
+            </div>
+            <div class="filter-row">
+              <div class="filter-label">
+                <span>Tags</span>
+                <span class="filter-label-actions">
+                  <button id="filter-tags-all" class="mini-btn" type="button" aria-label="Select all tags">All</button>
+                  <button id="filter-tags-none" class="mini-btn" type="button" aria-label="Deselect all tags">None</button>
+                </span>
+              </div>
+              <p class="tag-filter-hint muted">Matches any selected tag.</p>
+              <input id="filter-tag-search" class="tag-input" type="search" aria-label="Find a tag" placeholder="Find a tag…" hidden>
+              <div id="filter-tag-list" class="filter-genre-list"></div>
+            </div>
+            <div class="filter-row">
+              <div class="filter-label">
+                <span>Listen Score</span>
+                <span id="filter-listen-score-label" class="filter-value">0% – 100%</span>
+              </div>
+              <div class="dual-range">
+                <div class="dual-range-track"><div class="dual-range-fill" id="listen-score-fill"></div></div>
+                <input type="range" id="filter-listen-score-min" min="0" max="100" step="1"
+                       value="0" aria-label="Minimum Listen Score percentile">
+                <input type="range" id="filter-listen-score-max" min="0" max="100" step="1"
+                       value="100" aria-label="Maximum Listen Score percentile">
+              </div>
+            </div>
+            <div class="filter-panel-foot">
+              <button id="filter-clear" class="btn" type="button">Reset</button>
+            </div>
+          </section>
           </div>
         </div>
+        <button id="layout-toggle" class="btn" type="button" aria-pressed="false">List view</button>
+      </div>
 
+      <section class="content" aria-label="Songs">
         <div class="song-mosaic-wrap" id="song-mosaic-wrap" hidden>
           <div class="song-mosaic" id="song-mosaic" role="list" aria-label="Songs"></div>
         </div>
@@ -162,66 +161,89 @@
             <span class="col-idx">#</span>
             <span class="col-title">Title</span>
             <span class="col-genre">Genre</span>
-            <span class="col-rating">Rating</span>
+            <span>Listen Score</span>
             <span class="col-act"></span>
             <span class="col-time">⏱</span>
           </div>
           <div id="track-rows"></div>
         </div>
-        <button id="show-more-songs" class="btn show-more-songs" type="button" hidden>Show more songs</button>
         <p class="empty" id="empty" hidden>No songs match your filters.</p>
       </section>
       </div>
 
-      <section class="albums-page" id="albums-view" hidden>
+      <section class="shortcuts-page" id="shortcuts-view" aria-labelledby="shortcuts-title" hidden>
         <div class="admin-head">
-          <p class="eyebrow">Albums</p>
-          <h1>Albums</h1>
-          <p class="muted" id="albums-sub">—</p>
+          <h1 id="shortcuts-title" tabindex="-1">Keyboard shortcuts</h1>
+          <p class="muted">Playback and navigation shortcuts work when you’re not typing or editing a field.</p>
         </div>
-        <div id="album-grid" class="album-grid"></div>
+        <dl class="shortcuts-list">
+          <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
+          <div><dt><kbd aria-label="Left arrow">←</kbd></dt><dd>Seek back 5 seconds</dd></div>
+          <div><dt><kbd aria-label="Right arrow">→</kbd></dt><dd>Seek forward 5 seconds</dd></div>
+          <div><dt><kbd>p</kbd></dt><dd>Restart the song or go to the previous song</dd></div>
+          <div><dt><kbd>n</kbd></dt><dd>Go to the next song</dd></div>
+          <div><dt><kbd>/</kbd></dt><dd>Focus the search bar</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Close an open menu, popup, or queue</dd></div>
+        </dl>
+        <div class="shortcuts-tip">
+          <h2>Stop button</h2>
+          <p>Click or tap <strong>Stop</strong> to end playback without waiting for the song to finish. Double-click, double-tap, or press and hold to toggle <strong>Stop after this song</strong>.</p>
+          <p>With the keyboard, focus <strong>Stop</strong> and press <kbd>Enter</kbd> or <kbd>Space</kbd> to stop. You can also choose <strong>Stop after this song</strong> from the current song’s menu.</p>
+        </div>
       </section>
 
       <section class="suggestions-page" id="suggestions-view" hidden>
-        <div class="admin-head">
-          <p class="eyebrow">Community</p>
-          <h1>Bugs &amp; Suggestions</h1>
-          <p class="muted">Found a bug or got an idea for Moosic? Post it here —
-            everything on this page is public.</p>
-        </div>
-
-        <form id="suggestion-form" class="suggestion-form">
-          <label class="s-kind">
-            <span>Type</span>
-            <select id="suggestion-kind">
-              <option value="suggestion">💡 Suggestion</option>
-              <option value="bug">🐞 Bug</option>
-            </select>
-          </label>
-          <label class="s-text-field">
-            <span>What's the bug or idea?</span>
-            <textarea id="suggestion-text" rows="3" maxlength="600" required
-                      placeholder="Add an equalizer, seeking is broken on the Vercel domain, …"></textarea>
-          </label>
-          <div class="s-form-row">
-            <label class="s-author">
-              <span>Your name <em>(optional)</em></span>
-              <input id="suggestion-author" type="text" maxlength="60"
-                     placeholder="anonymous" autocomplete="nickname">
-            </label>
-            <button id="suggestion-submit" type="submit" class="btn btn-primary">Post</button>
+        <div class="suggestions-intro">
+          <div class="admin-head">
+            <p class="eyebrow">Community</p>
+            <h1>Bugs &amp; Suggestions</h1>
+            <p class="muted">Found a bug or got an idea for Moosic? Post it here —
+              everything on this page is public.</p>
           </div>
-          <p class="hint">Anyone can post, reply, and like/dislike. Mark a thread finished
-            to close the whole chain — a new reply automatically reopens it. Please be
-            kind; posts are rate-limited and versioned in the data repo.</p>
-        </form>
 
-        <div class="suggestions-head">
-          <h2>Recent posts</h2>
-          <span id="suggestions-count" class="muted">—</span>
+          <form id="suggestion-form" class="suggestion-form">
+            <label class="s-kind">
+              <span>Type</span>
+              <select id="suggestion-kind">
+                <option value="suggestion">💡 Suggestion</option>
+                <option value="bug">🐞 Bug</option>
+              </select>
+            </label>
+            <label class="s-text-field">
+              <span>What's the bug or idea?</span>
+              <textarea id="suggestion-text" rows="3" maxlength="600" required
+                        placeholder="Add an equalizer, seeking is broken on the Vercel domain, …"></textarea>
+            </label>
+            <div class="s-form-row">
+              <label class="s-author">
+                <span>Your name <em>(optional)</em></span>
+                <input id="suggestion-author" type="text" maxlength="60"
+                       placeholder="anonymous" autocomplete="nickname">
+              </label>
+              <button id="suggestion-submit" type="submit" class="btn btn-primary">Post</button>
+            </div>
+            <p class="hint">Anyone can post, reply, and like/dislike. Mark a thread finished
+              to close the whole chain — a new reply automatically reopens it. Moosic Bot
+              checks new threads each night and implements clear requests; admin-verified
+              posts are trusted. Please be kind; posts are rate-limited and versioned in
+              the data repo.</p>
+          </form>
         </div>
-        <div id="suggestion-list" class="suggestion-list"></div>
-        <p class="empty" id="suggestions-empty" hidden>No bugs or suggestions yet — be the first.</p>
+        <aside class="iphone-help" aria-labelledby="iphone-help-title">
+          <h2 id="iphone-help-title">Listen on iPhone</h2>
+          <p><strong>Add to Home Screen:</strong> Open Moosic in Safari, tap Share, then tap “Add to Home Screen.” This gives you a full-screen app with your playlists and Listen Scores.</p>
+          <p><strong>Listen offline:</strong> Use “Save offline” on a playlist or in a song’s menu. Right-click or press and hold a mosaic tile to open its menu. Saved tracks play without a connection.</p>
+          <p><strong>Apple Music:</strong> Export a playlist for Apple Music. On a Mac, unzip the export and choose Music → File → Add to Library. With an Apple Music subscription and Sync Library enabled, the tracks appear on your iPhone.</p>
+          <p>Moosic cannot import Apple Music streaming tracks. Only use files you’re entitled to download.</p>
+        </aside>
+        <div class="suggestion-threads">
+          <div class="suggestions-head">
+            <h2>Recent posts</h2>
+            <span id="suggestions-count" class="muted">—</span>
+          </div>
+          <div id="suggestion-list" class="suggestion-list"></div>
+          <p class="empty" id="suggestions-empty" hidden>No bugs or suggestions yet — be the first.</p>
+        </div>
       </section>
 
       <section class="search-page" id="search-view" hidden>
@@ -255,6 +277,20 @@
           <h1>Manage music</h1>
           <p class="muted">Add songs and albums from the search bar at the top.
             Downloads are public and rate-limited.</p>
+        </div>
+
+        <div class="admin-block" id="admin-auth-block">
+          <h2>Admin verification</h2>
+          <p class="hint">Paste the admin key to mark this browser as verified.
+            Posts and replies you make while verified are trusted by Moosic Bot,
+            so it will implement them instead of treating them as suspicious.</p>
+          <div class="admin-search">
+            <input id="admin-key" type="password" autocomplete="current-password"
+                   placeholder="Admin key" aria-label="Admin key">
+            <button id="admin-verify" class="btn btn-primary" type="button">Verify</button>
+            <button id="admin-logout" class="btn" type="button" hidden>Sign out</button>
+          </div>
+          <p id="admin-auth-status" class="admin-auth-status">Checking…</p>
         </div>
 
         <div class="quota" id="admin-quota">
@@ -293,14 +329,14 @@
       <div id="queue-list" class="queue-list" role="region" aria-label="Playback timeline" tabindex="0"></div>
     </aside>
 
-    <footer class="player" id="player">
+    <footer class="player" id="player" inert>
       <div class="now" id="now-open">
         <div class="now-art js-now-art" id="now-art">♪</div>
         <div class="now-text">
           <strong class="js-now-title" id="now-title">Nothing playing</strong>
           <span class="js-now-artist muted" id="now-artist">Pick a track to begin</span>
         </div>
-        <span class="now-rating js-now-rating" id="now-rating"></span>
+        <span class="now-listen-score js-now-listen-score"></span>
         <a class="icon-btn youtube js-now-link" id="now-link" href="#" target="_blank"
            rel="noopener" title="Open source on YouTube" hidden>↗</a>
         <button id="expand" class="icon-btn expand" title="Now playing" aria-label="Open now playing">⌃</button>
@@ -313,8 +349,8 @@
           <button id="play" class="icon-btn play js-play" title="Play / pause">▶</button>
           <button id="next" class="icon-btn js-next" title="Next">⏭</button>
           <button id="repeat" class="icon-btn js-repeat" title="Repeat: off">↻</button>
-          <button id="stop-after" class="icon-btn js-stop-after" title="Stop after this song"
-                  aria-pressed="false">⏹</button>
+          <button id="stop" class="icon-btn js-stop" type="button" aria-label="Stop"
+                  aria-describedby="stop-help">⏹</button>
         </div>
         <div class="progress">
           <span id="cur-time" class="time js-cur">0:00</span>
@@ -330,7 +366,6 @@
     </footer>
   </div>
 
-  <div id="drawer-overlay" class="drawer-overlay" hidden></div>
 
   <section id="now-sheet" class="now-sheet" hidden aria-label="Now playing">
     <header class="ns-head">
@@ -343,7 +378,7 @@
       <strong class="js-now-title">Nothing playing</strong>
       <span class="js-now-artist muted">Pick a track to begin</span>
     </div>
-    <div class="ns-rating js-now-rating"></div>
+    <div class="ns-listen-score js-now-listen-score"></div>
     <div class="ns-seek">
       <span class="time js-cur">0:00</span>
       <input class="js-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
@@ -355,8 +390,7 @@
       <button class="icon-btn play js-play" title="Play / pause">▶</button>
       <button class="icon-btn js-next" title="Next">⏭</button>
       <button class="icon-btn js-repeat" title="Repeat: off">↻</button>
-      <button class="icon-btn js-stop-after" title="Stop after this song"
-              aria-pressed="false">⏹</button>
+      <button class="icon-btn js-stop" type="button" aria-label="Stop" aria-describedby="stop-help">⏹</button>
     </div>
     <div class="ns-bottom">
       <button id="ns-fix" class="icon-btn" title="Wrong match — find a better video">⇄</button>
@@ -377,6 +411,23 @@
 
   <div id="modal-root" class="modal-root" hidden></div>
   <dialog id="tag-dialog" class="modal tag-dialog" aria-labelledby="tag-dialog-title"></dialog>
+  <dialog id="listen-score-dialog" class="modal listen-score-dialog" aria-labelledby="listen-score-title">
+    <form>
+      <h3 id="listen-score-title">Edit Listen Score</h3>
+      <p id="listen-score-song" class="hint"></p>
+      <p id="listen-score-current" role="status"></p>
+      <label>Target percentile (0–100)
+        <input id="listen-score-input" type="number" inputmode="decimal" min="0" max="100" step="any"
+               required autofocus aria-describedby="listen-score-hint">
+      </label>
+      <p id="listen-score-hint" class="hint">Enter a number from 0 to 100, including decimals. The final percentile depends on the whole library.</p>
+      <p id="listen-score-error" class="listen-score-error" role="alert"></p>
+      <div class="modal-actions">
+        <button id="listen-score-close" class="btn" type="button">Close</button>
+        <button id="listen-score-save" class="btn btn-primary" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
   <div id="install-banner" class="install-banner" hidden>
     <div>
       <strong>Install Moosic</strong>
@@ -386,7 +437,9 @@
   </div>
 
   <div id="toasts" class="toasts" role="status" aria-atomic="false"></div>
+  <span id="stop-help" hidden>Double-click or hold to stop after this song.</span>
   <audio id="audio" preload="metadata"></audio>
-  <script src="static/app.js?v=20261222-mosaic-sort"></script>
+  <script src="static/mosaic.js?v=20261222-mosaic-sizing"></script>
+  <script src="static/app.js?v=20261222-mosaic-sizing"></script>
 </body>
 </html>

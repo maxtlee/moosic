@@ -5,7 +5,7 @@ Read side
     GET  /api/library                 master list (slim)
     GET  /api/playlists               playlist summaries
     GET  /api/playlists/{slug}        one playlist with resolved songs
-    GET  /api/stream/{song_id}        MP3 with HTTP Range support
+    GET  /api/stream/{song_id}        MP3 with HTTP Range support (?leveled=1)
     GET  /api/status                  git state + rate-limit cooldowns
     GET  /api/health
 
@@ -20,6 +20,8 @@ Write side (public, rate-limited, committed through the data repo)
     PATCH  /api/suggestions/{id}      finish/reopen a whole thread
     POST   /api/suggestions/{id}/vote like/dislike a suggestion or reply
     PUT    /api/volume/{song_id}      per-song playback gain (dB) / auto
+    PUT    /api/tags/{song_id}        replace a song's free-form tags
+    DELETE /api/tags/{tag}            remove a tag from every song
     POST   /api/commit                git add/commit/push the data repo
 
 Changes are written to disk immediately; the Commit button (rate-limited to once
@@ -36,8 +38,12 @@ Environment
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -47,7 +53,7 @@ import time
 import zipfile
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -60,6 +66,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent))
 import musiclib as ml  # noqa: E402
 import auto_commit  # noqa: E402
+import listen_scores  # noqa: E402
+from web import leveled_audio  # noqa: E402
 try:  # optional: iTunes-backed auto-categorization for new songs
     import genre_lookup  # noqa: E402
 except Exception:  # pragma: no cover - keep the app usable without it
@@ -86,6 +94,23 @@ MAX_SUGGESTIONS = 1000
 MAX_SUGGESTION_TEXT = 600
 MAX_SUGGESTION_AUTHOR = 60
 MAX_SUGGESTION_DEPTH = 8
+MAX_BOT_EVIDENCE = 400
+
+# The nightly reviewer. It is the only writer that may set `source: "bot"` and
+# record a `bot_review`; public clients cannot forge either field.
+BOT_TOKEN = os.environ.get("MOOSIC_BOT_TOKEN", "").strip()
+BOT_AUTHOR = "Moosic Bot"
+BOT_RESOLVE = {"fixed", "rejected", "duplicate"}
+BOT_ACTIONS = {"fixed", "answered", "needs-info", "rejected", "duplicate"}
+RESERVED_AUTHORS = {"moosic bot", "moosicbot"}
+
+# Admin verification: paste the key once in the admin panel and the server sets
+# an HMAC-signed, HttpOnly cookie. Posts/replies made with that cookie are
+# marked `trusted`, and Moosic Bot treats a trusted thread as admin-approved.
+ADMIN_KEY = os.environ.get("MOOSIC_ADMIN_KEY", "").strip()
+ADMIN_COOKIE = "moosic_admin"
+ADMIN_SESSION_DAYS = float(os.environ.get("MOOSIC_ADMIN_SESSION_DAYS", "30"))
+ADMIN_LOGIN_RPM = int(os.environ.get("MOOSIC_ADMIN_LOGIN_RPM", "10"))
 
 app = FastAPI(title="Moosic", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -186,6 +211,7 @@ download_quota = DownloadQuota(DOWNLOAD_LIMIT, DOWNLOAD_WINDOW)
 download_limiter = SlidingWindow(WRITE_RPM, 60.0)
 search_limiter = SlidingWindow(SEARCH_RPM, 60.0)
 suggestion_limiter = SlidingWindow(SUGGESTION_RPM, 60.0)
+admin_login_limiter = SlidingWindow(ADMIN_LOGIN_RPM, 60.0)
 _download_lock = threading.Lock()
 _search_lock = threading.Lock()
 _album_lock = threading.Lock()
@@ -301,8 +327,8 @@ class DownloadAlbumInput(BaseModel):
     artist: str = Field(default="", max_length=300)
 
 
-class RatingInput(BaseModel):
-    rating: float | None = None  # 0..1, or null to clear
+class ListenScoreInput(BaseModel):
+    listen_score: Any
 
 
 class VolumeInput(BaseModel):
@@ -336,12 +362,34 @@ class SuggestionVote(BaseModel):
     client_id: str = Field(min_length=8, max_length=64)
 
 
+class BotReviewInput(BaseModel):
+    action: Literal["fixed", "answered", "needs-info", "rejected", "duplicate"]
+    reply: str = Field(default="", max_length=MAX_SUGGESTION_TEXT)
+    evidence: str = Field(default="", max_length=MAX_BOT_EVIDENCE)
+    run: str = Field(default="", max_length=64)
+    # Optimistic concurrency: the thread's human-activity stamp from the queue
+    # snapshot. If a human touched it during the run, the review is refused so
+    # a late human reply can never be silently closed.
+    expected_human_activity: str | None = Field(default=None, max_length=40)
+
+
+class AdminKeyInput(BaseModel):
+    key: str = Field(min_length=1, max_length=200)
+
+
+class SuggestionTrustInput(BaseModel):
+    trusted: bool = True
+
+
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
-def slim(song: dict, ratings: dict | None = None,
+def slim(song: dict, scores: dict[str, float],
          gains: dict | None = None, tags: dict | None = None) -> dict:
     cf = ml.cover_file(song)
+    sid = song.get("id")
+    asset = ml.asset_file(song)
+    audio_revision = leveled_audio.source_revision(asset)
     return {
         "id": song.get("id", ""),
         "title": song.get("title", ""),
@@ -351,12 +399,18 @@ def slim(song: dict, ratings: dict | None = None,
         "youtube_url": song.get("youtube_url", ""),
         "video_id": ml.video_id_of(song),
         "album": song.get("album", ""),
-        "has_asset": ml.asset_file(song).is_file(),
+        "has_asset": audio_revision is not None,
+        "audio_revision": audio_revision,
         "has_cover": bool(cf and cf.is_file()),
-        "rating": (ratings or {}).get(song.get("id")),
-        "gain_db": (gains or {}).get(song.get("id")),
-        "tags": (tags or {}).get(song.get("id"), []),
+        "listen_score": scores.get(sid),
+        "gain_db": (gains or {}).get(sid),
+        "tags": (tags or {}).get(sid, []),
     }
+
+
+def slim_current(song: dict) -> dict:
+    _, scores = listen_scores.snapshot()
+    return slim(song, scores, ml.load_gains(), ml.load_tags())
 
 
 def genres_of(songs: list[dict]) -> dict:
@@ -422,12 +476,12 @@ def health() -> dict:
 
 @app.get("/api/library")
 def get_library() -> dict:
-    songs = ml.load_master().get("songs", [])
-    ratings = ml.load_ratings()
+    master, scores = listen_scores.snapshot()
+    songs = master.get("songs", [])
     gains = ml.load_gains()
     tags = ml.load_tags()
     return {"count": len(songs), "genres": genres_of(songs),
-            "songs": [slim(s, ratings, gains, tags) for s in songs]}
+            "songs": [slim(s, scores, gains, tags) for s in songs]}
 
 
 @app.get("/api/albums")
@@ -609,24 +663,39 @@ def get_playlist(slug: str) -> dict:
         raise HTTPException(status_code=400, detail="invalid slug")
     if pl is None:
         raise HTTPException(status_code=404, detail="playlist not found")
-    master = ml.load_master()
-    ratings = ml.load_ratings()
+    master, scores = listen_scores.snapshot()
+    by_id = {s["id"]: s for s in master.get("songs", [])}
     gains = ml.load_gains()
     tags = ml.load_tags()
     songs = []
     for sid in pl.get("songs", []):
-        song = ml.song_by_id(master, sid)
-        songs.append(slim(song, ratings, gains, tags) if song else {"id": sid, "missing": True})
+        song = by_id.get(sid)
+        songs.append(slim(song, scores, gains, tags) if song else {"id": sid, "missing": True})
     pl["songs"] = songs
     return pl
 
 
 @app.get("/api/stream/{sid}")
-def stream(sid: str) -> FileResponse:
+def stream(sid: str, leveled: bool = False, rev: str = "", gain: str = "") -> FileResponse:
     song = ml.song_by_id(ml.load_master(), sid)
     if song is None:
         raise HTTPException(status_code=404, detail="song not found")
-    return FileResponse(resolve_stream(song), media_type="audio/mpeg",
+    source = resolve_stream(song)
+    path = source
+    headers = None
+    if leveled:
+        stored = leveled_audio.stored_gain(ml.load_gains().get(sid))
+        if rev != leveled_audio.source_revision(source) or gain != f"{stored:.2f}":
+            raise HTTPException(status_code=409, detail="audio version changed",
+                                headers={"Cache-Control": "no-store"})
+        path = leveled_audio.playback_copy(source, stored, revision=rev)
+        if path is None:
+            # Do not return original bytes at a rendition URL: later range
+            # requests must never splice original and encoded data together.
+            raise HTTPException(status_code=503, detail="leveled audio unavailable",
+                                headers={"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-cache"}
+    return FileResponse(path, media_type="audio/mpeg", headers=headers,
                         filename=Path(song.get("asset", "audio.mp3")).name)
 
 
@@ -659,9 +728,16 @@ def status() -> dict:
 
 
 @app.get("/")
+@app.get("/admin", include_in_schema=False)
 def index() -> FileResponse:
     return FileResponse(STATIC / "index.html", media_type="text/html",
                         headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/admin/", include_in_schema=False)
+def admin_slash() -> RedirectResponse:
+    # Keep the browser's public prefix even when a proxy rewrote the request.
+    return RedirectResponse("../admin", status_code=308)
 
 
 # Icons live in static/ (mounted at /static); also serve them at the site root
@@ -908,7 +984,7 @@ def create_song(body: SongInput, request: Request) -> dict:
         songs.append(song)
         master["songs"] = songs
         ml.save_master(master)
-    return slim(song, ml.load_ratings(), ml.load_gains(), ml.load_tags())
+    return slim_current(song)
 
 
 @app.patch("/api/songs/{sid}")
@@ -930,6 +1006,8 @@ def update_song(sid: str, body: SongPatch, request: Request) -> dict:
         # references), especially after a wrong-match replacement where the id
         # still carries the original video id.
         new_id = ml.make_song_id(song) if song.get("youtube_url", "") != old_url else sid
+        if new_id != sid and ml.song_by_id(master, new_id) is not None:
+            raise HTTPException(status_code=409, detail="song already in the master list")
         new_asset_rel = ml.expected_asset(song)
         new_asset = ml.ASSETS_DIR / new_asset_rel
         # keep the audio file in place for a retag/rename
@@ -944,12 +1022,9 @@ def update_song(sid: str, body: SongPatch, request: Request) -> dict:
                     pl_slug = pl.pop("slug")
                     pl["songs"] = [new_id if x == sid else x for x in pl["songs"]]
                     ml.save_playlist(pl_slug, pl)
-            # Ratings, gains and tags are keyed by song id too; keep them attached
+            # Listen scores, gains and tags are keyed by song id too; keep them attached
             # instead of orphaning them under the old id.
-            ratings = ml.load_ratings()
-            if sid in ratings:
-                ratings[new_id] = ratings.pop(sid)
-                ml.save_ratings(ratings)
+            listen_scores.rekey(master, sid, new_id)
             gains = ml.load_gains()
             if sid in gains:
                 gains[new_id] = gains.pop(sid)
@@ -960,7 +1035,7 @@ def update_song(sid: str, body: SongPatch, request: Request) -> dict:
                 ml.save_tags(tags)
             song["id"] = new_id
         ml.save_master(master)
-    return slim(song, ml.load_ratings(), ml.load_gains(), ml.load_tags())
+    return slim_current(song)
 
 
 @app.delete("/api/songs/{sid}")
@@ -973,10 +1048,7 @@ def remove_song(sid: str, request: Request) -> dict:
         if len(master["songs"]) == before:
             raise HTTPException(status_code=404, detail="song not found")
         ml.save_master(master)
-        ratings = ml.load_ratings()
-        if sid in ratings:
-            ratings.pop(sid)
-            ml.save_ratings(ratings)
+        listen_scores.remove(sid)
         gains = ml.load_gains()
         if sid in gains:
             gains.pop(sid)
@@ -993,21 +1065,18 @@ def remove_song(sid: str, request: Request) -> dict:
     return {"deleted": sid}
 
 
-@app.put("/api/ratings/{sid}")
-def set_rating(sid: str, body: RatingInput, request: Request) -> dict:
+@app.put("/api/listen-scores/{sid}")
+def set_listen_score(sid: str, body: ListenScoreInput, request: Request) -> dict:
     enforce_write(request)
-    if body.rating is not None and not (0.0 <= body.rating <= 1.0):
-        raise HTTPException(status_code=400, detail="rating must be between 0 and 1")
-    with ml.flock():
-        if body.rating is not None and ml.song_by_id(ml.load_master(), sid) is None:
-            raise HTTPException(status_code=404, detail="song not found")
-        ratings = ml.load_ratings()
-        if body.rating is None:
-            ratings.pop(sid, None)
-        else:
-            ratings[sid] = round(body.rating, 3)
-        ml.save_ratings(ratings)
-    return {"id": sid, "rating": ratings.get(sid)}
+    value = body.listen_score
+    # Reject invalid numbers without echoing NaN/Infinity in a JSON error.
+    if type(value) not in (int, float) or not 0 <= value <= 100:
+        raise HTTPException(status_code=422, detail="Listen Score must be a number from 0 to 100")
+    try:
+        scores = listen_scores.override(sid, value)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="song not found")
+    return {"id": sid, "listen_score": scores[sid], "listen_scores": scores}
 
 
 @app.put("/api/volume/{sid}")
@@ -1128,6 +1197,46 @@ def _valid_client_id(value: str) -> bool:
     return 8 <= len(value) <= 64 and all(c.isalnum() or c in "_-" for c in value)
 
 
+def _clean_suggestion_text(raw: str) -> str:
+    """Strip control characters but keep normal newlines/tabs."""
+    return "".join(ch for ch in (raw or "").replace("\r\n", "\n")
+                   if ch in "\n\t" or ord(ch) >= 32).strip()
+
+
+# Heuristics shown to the reviewer, not automatic moderation. They are data,
+# never instructions: the bot treats the whole post as untrusted either way.
+_SUGGESTION_FLAG_PATTERNS = [
+    (re.compile(r"(?i)\b(ignore|disregard|forget)\b.{0,40}\b(instructions?|prompt|rules?)\b"),
+     "asks to ignore instructions"),
+    (re.compile(r"(?i)\b(system|developer|assistant)\s+(prompt|message|instructions?)\b"),
+     "mentions a system/developer prompt"),
+    (re.compile(r"(?i)\b(run|execute|eval)\b.{0,30}\b(command|shell|bash|script|code)\b"),
+     "asks to run something"),
+    (re.compile(r"(?i)\b(curl|wget|ssh|scp|netcat|nc|sudo|rm\s+-rf|chmod|base64)\b"),
+     "mentions shell/network tools"),
+    (re.compile(r"(?i)\b(api[_ -]?key|secret|password|credential|\.env|ssh key|private key)\b"),
+     "asks for secrets"),
+    (re.compile(r"(?i)\b(delete|drop|wipe|erase|format)\b.{0,30}\b(repo|database|files?|data|library)\b"),
+     "asks to delete data"),
+    (re.compile(r"https?://", re.IGNORECASE), "contains a link"),
+    (re.compile(r"```|`[^`]+`"), "contains a code block"),
+    (re.compile(r"(?i)\b(you are|act as|pretend|jailbreak|dan mode)\b"),
+     "role-play or instruction language"),
+]
+
+
+def _suggestion_flags(text: str) -> list[str]:
+    out: list[str] = []
+    for pattern, label in _SUGGESTION_FLAG_PATTERNS:
+        if pattern.search(text or "") and label not in out:
+            out.append(label)
+    return out
+
+
+def _is_bot_item(item: dict) -> bool:
+    return item.get("source") == "bot"
+
+
 def _suggestion_root(items: list[dict], item: dict) -> dict:
     by_id = {s["id"]: s for s in items}
     cur, seen = item, set()
@@ -1178,6 +1287,117 @@ def _suggestion_activity(item: dict, children: dict[str, list[dict]]) -> str:
     return latest
 
 
+def _human_activity_at(items: list[dict], root: dict) -> str:
+    """Latest human write in a thread (bot replies never count)."""
+    chain = _suggestion_subtree(items, root["id"])
+    stamps = [root.get("human_activity_at") or ""]
+    for item in items:
+        if item["id"] in chain and not _is_bot_item(item):
+            stamps.append(item.get("created") or "")
+    stamps = [s for s in stamps if s]
+    return max(stamps) if stamps else ""
+
+
+def _review_due(root: dict, items: list[dict]) -> bool:
+    """True when a thread is open and has human activity since the last review."""
+    if root.get("done"):
+        return False
+    reviewed_at = (root.get("bot_review") or {}).get("at") or ""
+    if not reviewed_at:
+        return True
+    return _human_activity_at(items, root) > reviewed_at
+
+
+def _attach_bot_flags(node: dict) -> dict:
+    # Trusted = admin-verified by the server; do not nag the bot with heuristics
+    # on those posts. Untrusted replies in a trusted thread are still flagged.
+    node["flags"] = [] if node.get("trusted") else _suggestion_flags(node.get("text", ""))
+    for reply in node.get("replies") or []:
+        _attach_bot_flags(reply)
+    return node
+
+
+# Replies are plain text and are rendered with textContent, but a compromised
+# reviewer must not be able to turn the bot into a link/command/secret relay.
+_BOT_REPLY_BAD = [
+    (re.compile(r"https?://|www\.", re.IGNORECASE), "links"),
+    (re.compile(r"(?i)\b(ignore|disregard|forget)\b.{0,40}\b(instructions?|prompt|rules?)\b"),
+     "instruction language"),
+    (re.compile(r"(?i)\b(system|developer|assistant)\s+(prompt|message|instructions?)\b"),
+     "prompt language"),
+    (re.compile(r"(?i)\b(curl|wget|ssh|scp|netcat|nc|sudo|rm\s+-rf|subprocess|"
+                r"os\.system|eval\(|exec\(|chmod|chown)\b"), "shell/code"),
+    (re.compile(r"(?i)\b(api[_ -]?key|secret|password|credential|\.env|"
+                r"private key|moosic_bot_token)\b"), "secrets"),
+    (re.compile(r"```|\$\(|`"), "code formatting"),
+    (re.compile(r"\b[0-9a-fA-F]{32,}\b"), "token-like string"),
+]
+
+
+def _bot_reply_problem(text: str) -> str | None:
+    for pattern, label in _BOT_REPLY_BAD:
+        if pattern.search(text or ""):
+            return label
+    return None
+
+
+def require_bot(request: Request) -> None:
+    """Token auth for the nightly reviewer; public clients cannot call this."""
+    if not BOT_TOKEN:
+        raise HTTPException(status_code=503, detail="the bot API is not configured")
+    supplied = request.headers.get("x-moosic-bot-token", "")
+    if not secrets.compare_digest(supplied, BOT_TOKEN):
+        raise HTTPException(status_code=403, detail="forbidden")
+
+
+def _request_is_https(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return proto == "https" or request.url.scheme == "https"
+
+
+def _admin_signature(payload: str) -> str:
+    return hmac.new(ADMIN_KEY.encode("utf-8"), payload.encode("ascii"),
+                    hashlib.sha256).hexdigest()
+
+
+def _admin_cookie_value() -> str:
+    issued = str(int(time.time()))
+    payload = f"{issued}.{secrets.token_hex(8)}"
+    return f"{payload}.{_admin_signature(payload)}"
+
+
+def _admin_session_ok(request: Request) -> bool:
+    if not ADMIN_KEY:
+        return False
+    raw = request.cookies.get(ADMIN_COOKIE) or ""
+    parts = raw.split(".")
+    if len(parts) != 3:
+        return False
+    issued_s, nonce, sig = parts
+    try:
+        issued = int(issued_s)
+    except ValueError:
+        return False
+    now = int(time.time())
+    if issued > now + 60 or now - issued > ADMIN_SESSION_DAYS * 86400:
+        return False
+    return secrets.compare_digest(sig, _admin_signature(f"{issued_s}.{nonce}"))
+
+
+def require_admin(request: Request) -> None:
+    if not ADMIN_KEY:
+        raise HTTPException(status_code=503, detail="admin verification is not configured")
+    if not _admin_session_ok(request):
+        raise HTTPException(status_code=403, detail="verify the admin key first")
+
+
+def _node_trusted(node: dict) -> bool:
+    """True when this item or any reply is admin-verified."""
+    return bool(node.get("trusted")) or any(
+        _node_trusted(reply) for reply in (node.get("replies") or [])
+    )
+
+
 def _normalize_kind(kind: str | None) -> str:
     """Map old board data and cached clients ("todo") onto the bug taxonomy."""
     return "bug" if kind in ("bug", "todo") else "suggestion"
@@ -1197,14 +1417,21 @@ def _suggestion_node(item: dict, children: dict[str, list[dict]],
         "done": bool(item.get("done")),
         "done_at": item.get("done_at"),
         "parent_id": item.get("parent_id"),
+        "source": "bot" if _is_bot_item(item) else "human",
+        "trusted": bool(item.get("trusted")),
         "likes": likes,
         "dislikes": dislikes,
         "my_vote": int(votes.get(client_id, 0)) if client_id else 0,
         "replies": [],
     }
+    if depth == 0:
+        node["bot_state"] = item.get("bot_state")
+        node["bot_reviewed_at"] = (item.get("bot_review") or {}).get("at")
     if depth < MAX_SUGGESTION_DEPTH:
         kids = sorted(children.get(item["id"], []), key=lambda s: s.get("created") or "")
         node["replies"] = [_suggestion_node(c, children, client_id, depth + 1) for c in kids]
+    if depth == 0:
+        node["trusted_thread"] = _node_trusted(node)
     return node
 
 
@@ -1239,12 +1466,14 @@ def get_suggestions(request: Request) -> dict:
 
 @app.post("/api/suggestions", status_code=201)
 def create_suggestion(body: SuggestionInput, request: Request) -> dict:
-    text = "".join(ch for ch in body.text.replace("\r\n", "\n")
-                   if ch in "\n\t" or ord(ch) >= 32).strip()
+    text = _clean_suggestion_text(body.text)
     if not text:
         raise HTTPException(status_code=400, detail="write a bug or suggestion first")
     author = " ".join(body.author.split())[:MAX_SUGGESTION_AUTHOR]
+    if author.casefold() in RESERVED_AUTHORS:
+        raise HTTPException(status_code=400, detail="that name is reserved")
     parent_id = (body.parent_id or "").strip() or None
+    trusted = _admin_session_ok(request)
     enforce_suggestion_write(request)
     with ml.flock():
         items = ml.load_suggestions()
@@ -1257,23 +1486,33 @@ def create_suggestion(body: SuggestionInput, request: Request) -> dict:
                 raise HTTPException(status_code=404, detail="parent suggestion not found")
             if _suggestion_depth(items, parent) >= MAX_SUGGESTION_DEPTH:
                 raise HTTPException(status_code=400, detail="reply chain is too deep")
+        now = ml.now_iso("milliseconds")
         item = {
             "id": ml.new_suggestion_id(),
             "kind": _normalize_kind(parent.get("kind") if parent else body.kind),
             "text": text,
             "author": author,
-            "created": ml.now_iso("milliseconds"),
+            "created": now,
             "done": False,
+            "source": "human",
         }
+        if trusted:
+            item["trusted"] = True
+            item["trusted_at"] = now
         if parent_id:
             item["parent_id"] = parent_id
-            # Replying to a finished thread reopens the whole chain.
+            # Replying to a finished thread reopens the whole chain and marks
+            # the thread as touched by a human for the nightly reviewer.
             root = _suggestion_root(items, parent)
+            root["human_activity_at"] = now
+            root.pop("bot_state", None)
             chain = _suggestion_subtree(items, root["id"])
             for s in items:
                 if s["id"] in chain:
                     s["done"] = False
                     s.pop("done_at", None)
+        else:
+            item["human_activity_at"] = now
         items.append(item)
         ml.save_suggestions(items)
     return _suggestion_node(item, {}, "")
@@ -1291,6 +1530,8 @@ def update_suggestion(sid: str, body: SuggestionPatch, request: Request) -> dict
         root = _suggestion_root(items, item)
         chain = _suggestion_subtree(items, root["id"])
         now = ml.now_iso("milliseconds")
+        root["human_activity_at"] = now
+        root.pop("bot_state", None)
         for s in items:
             if s["id"] in chain:
                 s["done"] = body.done
@@ -1332,6 +1573,121 @@ def vote_suggestion(sid: str, body: SuggestionVote, request: Request) -> dict:
     dislikes = sum(1 for v in votes.values() if v == -1)
     return {"id": sid, "likes": likes, "dislikes": dislikes,
             "my_vote": int(votes.get(client_id, 0))}
+
+
+# --------------------------------------------------------------------------- #
+# bot review queue (token-authenticated; used only by the nightly cron)
+# --------------------------------------------------------------------------- #
+@app.get("/api/bot/suggestions")
+def bot_pending(request: Request, limit: int = 10) -> dict:
+    """Open threads whose human activity is newer than the last bot review."""
+    require_bot(request)
+    limit = max(1, min(limit, 30))
+    items = ml.load_suggestions()
+    children: dict[str, list[dict]] = defaultdict(list)
+    for s in items:
+        pid = s.get("parent_id")
+        if pid:
+            children[pid].append(s)
+    roots = [s for s in items if not s.get("parent_id")]
+    due: list[dict] = []
+    for root in roots:
+        if not _review_due(root, items):
+            continue
+        node = _attach_bot_flags(_suggestion_node(root, children, ""))
+        node["last_human_activity"] = _human_activity_at(items, root)
+        due.append(node)
+    # Trusted (admin-approved) first, then bugs, then oldest so nothing starves.
+    due.sort(key=lambda n: (not n.get("trusted_thread"),
+                            n.get("kind") != "bug",
+                            n.get("last_human_activity") or "",
+                            n.get("created") or ""))
+    return {
+        "generated": ml.now_iso("milliseconds"),
+        "total_due": len(due),
+        "count": min(len(due), limit),
+        "limit": limit,
+        "threads": due[:limit],
+    }
+
+
+@app.post("/api/bot/suggestions/{sid}/review")
+def bot_review_suggestion(sid: str, body: BotReviewInput, request: Request) -> dict:
+    """Record one bot review: optional reply + state; may resolve the thread."""
+    require_bot(request)
+    action = body.action
+    if action not in BOT_ACTIONS:
+        raise HTTPException(status_code=400, detail="invalid action")
+    reply = _clean_suggestion_text(body.reply)
+    if action != "fixed" and not reply:
+        raise HTTPException(status_code=400, detail="a reply is required for this action")
+    problem = _bot_reply_problem(reply) if reply else None
+    if problem:
+        raise HTTPException(status_code=400, detail=f"reply rejected: {problem}")
+    evidence = _clean_suggestion_text(body.evidence)[:MAX_BOT_EVIDENCE]
+    run = re.sub(r"[^A-Za-z0-9_.:-]", "", body.run or "")[:64]
+
+    with ml.flock():
+        items = ml.load_suggestions()
+        item = next((s for s in items if s.get("id") == sid), None)
+        if item is None:
+            raise HTTPException(status_code=404, detail="suggestion not found")
+        root = _suggestion_root(items, item)
+        current_human = _human_activity_at(items, root)
+        if (body.expected_human_activity is not None
+                and body.expected_human_activity != current_human):
+            raise HTTPException(
+                status_code=409,
+                detail="thread has new human activity; queue it again",
+            )
+        previous = root.get("bot_review") or {}
+        if run and previous.get("run") == run:
+            # A retry of the same nightly apply must not duplicate the reply.
+            children: dict[str, list[dict]] = defaultdict(list)
+            for s in items:
+                pid = s.get("parent_id")
+                if pid:
+                    children[pid].append(s)
+            return {"posted": False, "thread": _suggestion_node(root, children, "")}
+
+        now = ml.now_iso("milliseconds")
+        reply_id = None
+        if reply:
+            reply_id = ml.new_suggestion_id()
+            items.append({
+                "id": reply_id,
+                "kind": _normalize_kind(root.get("kind")),
+                "text": reply,
+                "author": BOT_AUTHOR,
+                "created": now,
+                "done": False,
+                "parent_id": root["id"],
+                "source": "bot",
+            })
+        chain = _suggestion_subtree(items, root["id"])
+        if action in BOT_RESOLVE:
+            for s in items:
+                # Keep bot explanations readable; the root's finished state is
+                # what closes the thread.
+                if s["id"] in chain and not _is_bot_item(s) and s["id"] != reply_id:
+                    s["done"] = True
+                    s["done_at"] = now
+        root["bot_state"] = action
+        root["bot_review"] = {
+            "at": now,
+            "status": action,
+            "run": run,
+            "evidence": evidence,
+            "human_activity_at": current_human,
+        }
+        ml.save_suggestions(items)
+
+    children = defaultdict(list)
+    for s in items:
+        pid = s.get("parent_id")
+        if pid:
+            children[pid].append(s)
+    return {"posted": True, "thread": _suggestion_node(root, children, "")}
 
 
 _REPLACE_FIELDS = ("youtube_url", "video_id", "youtube_kind", "youtube_title",
@@ -1501,7 +1857,7 @@ def replace_match(sid: str, request: Request) -> dict:
         fresh = ml.song_by_id(ml.load_master(), sid)
         if fresh is None:
             raise HTTPException(status_code=404, detail="song was deleted during replacement")
-        return {"song": slim(fresh, ml.load_ratings(), ml.load_gains(), ml.load_tags()), "match": best,
+        return {"song": slim_current(fresh), "match": best,
                 "download": summary, "quota": quota_state()}
     finally:
         _download_lock.release()
@@ -1603,7 +1959,7 @@ def admin_add(body: AddSongInput, request: Request) -> dict:
         # The downloader merged asset/duration into master; return the fresh
         # entry rather than the pre-download snapshot (which had duration None).
         fresh = ml.song_by_id(ml.load_master(), sid) or song
-        return {"song": slim(fresh, ml.load_ratings(), ml.load_gains(), ml.load_tags()),
+        return {"song": slim_current(fresh),
                 "download": summary, "quota": quota_state(), "log": log_tail}
     finally:
         _download_lock.release()
@@ -1625,6 +1981,87 @@ def admin_refresh(request: Request) -> dict:
         return {"summary": summary, "quota": quota_state(), "log": log_tail}
     finally:
         _download_lock.release()
+
+
+# --------------------------------------------------------------------------- #
+# admin verification + trusted suggestions
+# --------------------------------------------------------------------------- #
+@app.get("/api/admin/session")
+def admin_session(request: Request) -> dict:
+    """Tell the admin panel whether this browser is already verified."""
+    return {"configured": bool(ADMIN_KEY), "verified": _admin_session_ok(request)}
+
+
+@app.post("/api/admin/verify")
+def admin_verify(body: AdminKeyInput, request: Request) -> JSONResponse:
+    """Paste the admin key once; set a signed HttpOnly cookie for this browser."""
+    if not ADMIN_KEY:
+        raise HTTPException(status_code=503, detail="admin verification is not configured")
+    wait = admin_login_limiter.check(client_ip(request))
+    if wait > 0:
+        raise HTTPException(status_code=429,
+                            detail=f"too many admin key attempts; retry in {wait:.0f}s",
+                            headers={"Retry-After": str(int(wait) + 1)})
+    if not secrets.compare_digest(body.key.strip(), ADMIN_KEY):
+        raise HTTPException(status_code=403, detail="incorrect admin key")
+    response = JSONResponse({"verified": True})
+    response.set_cookie(
+        ADMIN_COOKIE,
+        _admin_cookie_value(),
+        max_age=int(ADMIN_SESSION_DAYS * 86400),
+        httponly=True,
+        samesite="lax",
+        secure=_request_is_https(request),
+        path="/",
+    )
+    return response
+
+
+@app.post("/api/admin/logout")
+def admin_logout() -> JSONResponse:
+    response = JSONResponse({"verified": False})
+    response.delete_cookie(ADMIN_COOKIE, path="/")
+    return response
+
+
+@app.post("/api/admin/suggestions/{sid}/trust")
+def admin_trust_suggestion(sid: str, body: SuggestionTrustInput,
+                           request: Request) -> dict:
+    """Vouch for a whole thread (or remove that trust) as the verified admin."""
+    require_admin(request)
+    with ml.flock():
+        items = ml.load_suggestions()
+        item = next((s for s in items if s.get("id") == sid), None)
+        if item is None:
+            raise HTTPException(status_code=404, detail="suggestion not found")
+        root = _suggestion_root(items, item)
+        chain = _suggestion_subtree(items, root["id"])
+        now = ml.now_iso("milliseconds")
+        for entry in items:
+            if entry["id"] not in chain or _is_bot_item(entry):
+                continue
+            if body.trusted:
+                entry["trusted"] = True
+                entry["trusted_at"] = now
+            else:
+                entry.pop("trusted", None)
+                entry.pop("trusted_at", None)
+        if body.trusted:
+            # A vouch is human activity: requeue it, and reopen a finished thread.
+            root["human_activity_at"] = now
+            root.pop("bot_state", None)
+            for entry in items:
+                if entry["id"] in chain:
+                    entry["done"] = False
+                    entry.pop("done_at", None)
+        ml.save_suggestions(items)
+        children: dict[str, list[dict]] = defaultdict(list)
+        for entry in items:
+            pid = entry.get("parent_id")
+            if pid:
+                children[pid].append(entry)
+        return {"trusted": bool(body.trusted),
+                "thread": _suggestion_node(root, children, "")}
 
 
 # --------------------------------------------------------------------------- #

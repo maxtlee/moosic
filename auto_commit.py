@@ -15,7 +15,7 @@ import musiclib as ml
 
 IDLE_SECONDS = 30 * 60
 SUBJECT = "moosic: checkpoint idle library edits"
-FILES = ("master.json", "ratings.json", "gains.json", "tags.json",
+FILES = ("master.json", "listen_scores.json", "gains.json", "tags.json",
          "bad_links.json", "suggestions.json")
 PATHS = (*[f":(top,literal){name}" for name in FILES], ":(top,glob)playlists/*.json")
 
