@@ -1510,25 +1510,31 @@ function renderMosaic(limit) {
     if (song.genre) info.push(song.genre);
     if (state.offline.has(song.id)) info.push("Available offline");
     tile.title = info.join(" · ");
-    tile.onclick = (e) => { if (!e.target.closest("button")) play(song.id); };
+    const face = document.createElement("div");
+    face.className = "song-tile-face";
+    face.setAttribute("aria-hidden", "true");
     const art = artEl(song, "song-tile-art");
-    art.setAttribute("aria-hidden", "true");
     const caption = document.createElement("span");
     caption.className = "song-tile-caption";
-    caption.setAttribute("aria-hidden", "true");
     const title = document.createElement("strong");
     title.textContent = song.title;
     const artist = document.createElement("span");
     artist.textContent = song.artist || "";
     caption.append(title, artist);
+    face.append(art, caption);
+    const cover = document.createElement("button");
+    cover.type = "button";
+    cover.className = "song-tile-cover";
+    cover.dataset.tileAction = "cover";
+    cover.setAttribute("aria-label", `Play: ${name}`);
+    cover.onclick = () => play(song.id);
     const toolbar = document.createElement("div");
     toolbar.className = "song-tile-toolbar";
     toolbar.append(
-      mosaicAction("play", "▶", "Play", name, () => play(song.id)),
       mosaicAction("next", playNextIcon(), "Play next", name, () => enqueue(song.id, true)),
       mosaicAction("queue", "＋", "Add to queue", name, () => enqueue(song.id, false)),
     );
-    tile.append(art, caption, toolbar);
+    tile.append(face, cover, toolbar);
   }
   mosaicTiles.appendChild(fragment);
   mosaicTiles.style.setProperty("--mosaic-rows", mosaicRows);
@@ -3457,7 +3463,7 @@ function closeActionSheet() {
 }
 function openActionSheet(song, trigger) {
   const restoreFocus = () => trigger.getClientRects().length ? trigger
-    : songControl(song.id, ".kebab, [data-tile-action=play]") || $("#filter-toggle");
+    : songControl(song.id, ".kebab, .song-tile-cover") || $("#filter-toggle");
   sheetReturnFocus = restoreFocus;
   const panel = $("#sheet-panel");
   panel.replaceChildren();
@@ -3510,7 +3516,7 @@ function openContextMenu(song, x, y, trigger) {
   const menu = $("#context-menu");
   menu.replaceChildren();
   const restoreFocus = () => trigger?.getClientRects().length ? trigger
-    : songControl(song.id, ".kebab, [data-tile-action=play]");
+    : songControl(song.id, ".kebab, .song-tile-cover");
   contextMenuReturnFocus = trigger ? restoreFocus : null;
   for (const it of songMenuItems(song, restoreFocus)) {
     if (it.type === "listen-score") { appendMenuListenScore(menu, song, closeContextMenu, restoreFocus); continue; }
@@ -3551,7 +3557,7 @@ mosaicTiles.addEventListener("pointerdown", (e) => {
   if (!e.isPrimary) return;
   heldMosaicTile = null;
   const tile = e.target.closest(".song-tile");
-  if (e.pointerType !== "touch" || !tile || e.target.closest("button")) return;
+  if (e.pointerType !== "touch" || !tile || e.target.closest(".song-tile-toolbar")) return;
   const { clientX: x, clientY: y, pointerId: id } = e;
   mosaicPress = { id, x, y, timer: setTimeout(() => {
     clearMosaicPress();

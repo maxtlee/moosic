@@ -138,7 +138,7 @@ a { color: inherit; text-decoration: none; }
 .song-batch-trigger { position: absolute; inset: 75% 0 0; pointer-events: none; }
 
 /* JS places all three square sizes on the same grid before rendering batches. */
-.song-mosaic-wrap { container-type: inline-size; }
+.song-mosaic-wrap { container-type: inline-size; overflow-x: clip; }
 .song-mosaic {
   position: relative;
   height: max(0px, calc(var(--mosaic-rows) * var(--tile-step) - var(--tile-gap)));
@@ -152,32 +152,42 @@ a { color: inherit; text-decoration: none; }
 }
 .song-mosaic-fill { background: var(--panel-2); border-radius: 8px; }
 .song-tile {
-  overflow: hidden; border-radius: 8px; background: var(--panel-2); color: #fff;
-  cursor: pointer; user-select: none; -webkit-touch-callout: none;
+  --tile-bleed: 0px;
+  color: #fff; user-select: none; -webkit-touch-callout: none;
 }
-.song-tile.is-playing::after {
+/* Only the artwork and caption grow. Keep hit testing and controls in the
+   original square so the overhang never captures a neighbor's hover or click. */
+.song-tile-face {
+  position: absolute; inset: calc(-1 * var(--tile-bleed)); pointer-events: none;
+  overflow: hidden; border-radius: 8px; background: var(--panel-2);
+}
+.song-tile.is-playing .song-tile-face::after {
   content: ""; position: absolute; inset: 0; border: 2px solid var(--accent);
-  border-radius: inherit; pointer-events: none;
+  border-radius: inherit;
 }
 .song-tile-art { position: absolute; inset: 0; font-size: 24px; font-size: clamp(20px, 5cqi, 48px); }
 .song-tile-caption {
   position: absolute; inset: auto 0 0; display: flex; flex-direction: column;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.92));
-  padding: 18px 6px 5px; font-size: 11px; line-height: 1.3; opacity: 0;
+  /* A ~94px tile had an 11px caption; keep that proportion at every size. */
+  font-size: calc((var(--w) * var(--tile-step) - var(--tile-gap) + 2 * var(--tile-bleed)) * .117);
+  line-height: 1.3; padding: .91em .45em .36em;
+  background: linear-gradient(transparent, #000c .91em, #000e);
 }
 .song-tile-caption > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.song-tile[data-score-band="1"] .song-tile-caption {
-  background: linear-gradient(transparent, #000c 10px, #000e);
-  padding: 10px 5px 4px;
-}
-.song-tile[data-score-band="3"] .song-tile-caption {
-  font-size: 13px; padding: 20px 8px 8px;
+.song-tile-cover {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  padding: 0; background: transparent; border: 0; border-radius: 8px; cursor: pointer;
 }
 .song-tile-toolbar {
-  position: absolute; inset: 0 0 auto; margin-inline: auto; width: min(100%, 120px);
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  position: absolute; inset: 0 0 auto; margin-inline: auto; width: min(100%, 80px);
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   background: #101014ed; border-radius: 0 0 8px 8px;
-  transform: translateY(-100%); transition: transform 140ms ease-out;
+  opacity: 0; pointer-events: none;
+}
+.song-tile-toolbar:has(:focus-visible) { opacity: 1; pointer-events: auto; }
+@media (any-hover: hover) {
+  .song-tile:hover { --tile-bleed: calc(var(--tile-step) / 4); z-index: 1; }
+  .song-tile:hover .song-tile-toolbar { opacity: 1; pointer-events: auto; }
 }
 .song-tile-toolbar button {
   display: grid; place-items: center;
@@ -187,21 +197,13 @@ a { color: inherit; text-decoration: none; }
 .song-tile-toolbar svg { width: 1.25em; height: 1.25em; }
 .song-tile-toolbar button:is(:hover, :focus-visible) { background: #ffffff29; }
 .song-tile[data-score-band="1"] .song-tile-toolbar button { height: 26px; font-size: 12px; }
-@media (any-hover: hover) {
-  .song-tile:hover .song-tile-toolbar { transform: translateY(0); }
-  .song-tile:hover .song-tile-caption { opacity: 1; }
-}
-.song-tile-toolbar:has(:focus-visible) { transform: translateY(0); }
-.song-tile:focus-within .song-tile-caption,
-.song-tile.is-playing .song-tile-caption { opacity: 1; }
-@media (hover: none) { .song-tile-caption { opacity: 1; } }
 :is(.topbar button, .library-tools button,
     .song-tile button, .queue-toggle, .queue-panel button, .tag-dialog button, .sheet button,
     .tag-input, .tag-dialog input, .tag-filter-chip button, .tag-chip button,
     .listen-score-button, .listen-score-dialog button, .listen-score-dialog input):focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
-.song-tile-toolbar button:focus-visible { outline-offset: -2px; }
+.song-tile button:focus-visible { outline-offset: -2px; }
 .track .acts:focus-within { opacity: 1; }
 
 /* Both library popups float above the results and are positioned by their trigger. */
@@ -1120,6 +1122,6 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 5px; font-si
 
 @media (prefers-reduced-motion: reduce) {
   :root { --player-motion: 0s; }
-  .queue-panel, .song-tile-toolbar { transition: none; }
+  .queue-panel { transition: none; }
   .sheet { animation: none; }
 }
