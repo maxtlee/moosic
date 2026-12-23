@@ -1,7 +1,7 @@
 "use strict";
 
 const MOSAIC_GAP = 6;
-const MOSAIC_CUTOFFS = [75, 92];
+const MOSAIC_CUTOFFS = [85, 96];
 const MOSAIC_MAX_SIZE = MOSAIC_CUTOFFS.length + 1;
 // Three steps at this density match four steps in the previous grid, up to
 // the rounding needed to keep whole columns and fill the available width.

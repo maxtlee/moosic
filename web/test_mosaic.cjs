@@ -12,7 +12,7 @@ const { mosaicTileSize, mosaicMetrics, packMosaic } = vm.runInNewContext(
 );
 
 test("uses three percentile bands, including their lower boundaries", () => {
-  const cutoffs = [75, 92];
+  const cutoffs = [85, 96];
   assert.equal(mosaicTileSize(undefined), 1);
   for (const [i, cutoff] of cutoffs.entries()) {
     assert.equal(mosaicTileSize(cutoff - 0.01), i + 1);
