@@ -191,8 +191,8 @@ force-push. If a retry is blocked by divergence, inspect and sync manually.
 
 The Moosic logo opens All Songs. The **Playlists** dropdown next to the logo
 opens and manages playlists. The cover mosaic has three square tile sizes from
-whole-library Listen Scores: below 75% gets a 1×1 tile, 75% to below 95% gets
-2×2, and 95% and up gets 3×3. It fills the available width; zoom your browser
+whole-library Listen Scores: below 75% gets a 1×1 tile, 75% to below 92% gets
+2×2, and 92% and up gets 3×3. It fills the available width; zoom your browser
 out for smaller tiles and more columns. It starts with a new random order on
 each refresh and rearranges tiles to fill the grid. When the available squares
 can't fill a space, neutral trim fills it without changing song sizes. Use
@@ -460,9 +460,9 @@ view — and a full listening history keeps back/next exact inverses.
 - **Click vs double-click:** on mouse/trackpad devices, **double-click** a row to
   play (a single click does nothing, avoiding accidental playback); touch
   devices keep single-tap. Right-click / ⋮ opens the song menu.
-- **Mosaic tiles:** titles and artists are always visible. Click the cover to
-  play, or hover to enlarge it and reveal **Play next** and **Add to queue**.
-  The cover returns to its original size as soon as you leave its original area.
+- **Mosaic tiles:** click the cover to play. Hover to reveal the title, artist,
+  **Play next**, and **Add to queue** without changing the tile size. The title
+  and artist also appear when you focus a tile with the keyboard.
   The tile’s Listen Score is in its context menu only. Open it with right-click,
   a touch long press, or **Shift+F10** while a tile control has keyboard focus.
 - **Song menu:** right-click a song row (desktop) or use the **⋮** kebab

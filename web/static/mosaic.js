@@ -1,16 +1,20 @@
 "use strict";
 
 const MOSAIC_GAP = 6;
-const MOSAIC_MAX_SIZE = 3;
+const MOSAIC_CUTOFFS = [75, 92];
+const MOSAIC_MAX_SIZE = MOSAIC_CUTOFFS.length + 1;
+// Three steps at this density match four steps in the previous grid, up to
+// the rounding needed to keep whole columns and fill the available width.
 const MOSAIC_TARGET_STEP = 100;
 
 function mosaicTileSize(score) {
-  return score >= 95 ? MOSAIC_MAX_SIZE : score >= 75 ? 2 : 1;
+  for (let i = MOSAIC_CUTOFFS.length - 1; i >= 0; i--) {
+    if (score >= MOSAIC_CUTOFFS[i]) return i + 2;
+  }
+  return 1;
 }
 
 function mosaicMetrics(width) {
-  // Keep a target in CSS pixels so page zoom changes how many columns fit.
-  // Share the leftover width across those columns, including one gap between each.
   const span = width + MOSAIC_GAP;
   const columns = Math.max(MOSAIC_MAX_SIZE, Math.round(span / MOSAIC_TARGET_STEP));
   return { columns, step: span / columns };
