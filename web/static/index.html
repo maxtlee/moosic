@@ -13,19 +13,13 @@
   <link rel="icon" type="image/gif" href="favicon.gif?v=20261106b">
   <link rel="apple-touch-icon" href="apple-touch-icon.png?v=20261106b">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="static/style.css?v=20261222-mosaic-zoom">
+  <link rel="stylesheet" href="static/style.css?v=20261222-back-button">
 </head>
 <body>
   <div class="layout">
     <main class="main" id="main">
       <header class="topbar">
         <div class="home-nav">
-          <button id="back-home" class="btn" type="button" aria-label="Back to home" title="Back to home" hidden>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M20 12H4m7-7-7 7 7 7"/>
-            </svg>
-          </button>
           <button class="brand" type="button" data-view="all" aria-label="Moosic — All Songs" aria-current="page">
             <picture>
               <source media="(prefers-reduced-motion: reduce)" srcset="static/icon-192.png">
@@ -34,6 +28,12 @@
             <svg class="brand-bubble" width="86" height="34" viewBox="0 0 86 34" aria-hidden="true">
               <path d="M22 4h49a13 13 0 0 1 0 26H22a13 13 0 0 1-12-8L2 14l8 1A13 13 0 0 1 22 4Z"/>
               <text x="47" y="23" text-anchor="middle">Moosic</text>
+            </svg>
+          </button>
+          <button id="back-home" class="btn" type="button" aria-label="Back to home" title="Back to home" hidden>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 12H4m7-7-7 7 7 7"/>
             </svg>
           </button>
         </div>

@@ -86,7 +86,7 @@ a { color: inherit; text-decoration: none; }
   border-bottom: 1px solid transparent;
 }
 .suggestions-short { display: none; }
-.home-nav { display: flex; align-items: center; gap: 8px; flex: none; }
+.home-nav { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; }
 #back-home { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; }
 #shortcuts-toggle { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; }
 .topbar > .btn, .playlists-dropdown { flex: none; }
@@ -1110,11 +1110,6 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 5px; font-si
 @media (max-width: 500px) {
   .topbar .search-wrap { order: 1; flex-basis: 100%; }
   .topbar #search { padding-inline: 34px 10px; }
-}
-
-@media (max-width: 420px) {
-  .home-nav { gap: 4px; }
-  #back-home:not([hidden]) + .brand .brand-bubble { display: none; }
 }
 
 @media (max-width: 390px) {
