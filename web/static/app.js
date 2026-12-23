@@ -1616,6 +1616,47 @@ function renderRows(segment, start, end) {
 /* ------------------------------ playback ---------------------------- */
 function songById(id) { return state.index.get(id) || (state.playlist && state.playlist.songs.find((s) => s.id === id)); }
 
+let trackSelection = 0;
+let directSelection = 0;
+function selectTrack(candidates, onSelection, direct = false) {
+  // An unsuccessful direct pick must not cancel an in-flight advance.
+  const request = direct ? ++directSelection : ++trackSelection;
+  const generation = trackSelection;
+  function scan(cachedUrls) {
+    for (const candidate of candidates()) {
+      const song = songById(candidate.id);
+      if (!song || song.missing) continue;
+      if (song.has_asset === false) {
+        if (!navigator.serviceWorker?.controller) continue;
+        if (cachedUrls === undefined && window.caches) {
+          // Only inspect offline storage for a confirmed server miss. Rescan
+          // the live queue after the lookup, unless playback has since changed.
+          return cachedAudioUrls().then((urls) => {
+            if (direct ? request === directSelection : request === trackSelection) scan(urls);
+          });
+        }
+        const cached = cachedUrls?.has(streamUrl(song)) ?? state.offline.has(song.id);
+        if (!cached) continue;
+      }
+      if (generation === trackSelection) onSelection(candidate);
+      return;
+    }
+    onSelection(null);
+  }
+  return scan();
+}
+
+function selectSong(id, onSelection) {
+  const song = songById(id);
+  if (!song || song.missing) return;
+  return selectTrack(() => [{ id }], (choice) => {
+    if (choice) onSelection();
+    else if (songById(id)?.has_asset === false) {
+      toast(`“${song.title}” is unavailable: the server has no audio and there’s no playable offline copy on this device.`, true);
+    }
+  }, true);
+}
+
 function setPlayerVisible(visible) {
   if (!visible) {
     if (player.contains(document.activeElement) || nowSheet.contains(document.activeElement)) {
@@ -1761,6 +1802,7 @@ function resumeAudioGraph() {
 }
 // Mute the graph on pause to suppress any leftover buffered audio.
 function pausePlayback() {
+  trackSelection += 1;
   playbackRequested = false;
   if (audioGraphGain) audioGraphGain.gain.value = 0;
   audio.pause();
@@ -1779,6 +1821,7 @@ function stopPlayback() {
   syncTimes();
 }
 function startPlayback() {
+  trackSelection += 1;
   stopPreview(false);
   playbackRequested = true;
   if (IS_IOS) {
@@ -1796,6 +1839,7 @@ function startPlayback() {
 function startAudio(id, { source = null, record = true, autoplay = true } = {}) {
   const song = songById(id);
   if (!song || song.missing) return;
+  trackSelection += 1;
   cancelStopGestures();
   clearStopAfter();
   const prev = state.currentId;
@@ -1850,6 +1894,11 @@ function stopPreview(resume = true) {
 
 function previewSong(song) {
   if (!song || song.missing) return;
+  return selectSong(song.id, () => startPreview(songById(song.id)));
+}
+
+function startPreview(song) {
+  trackSelection += 1;
   if (previewId === song.id) { stopPreview(); return; }
   const resume = previewResume || (!audio.paused && !!state.currentId);
   stopPreview(false);
@@ -1945,8 +1994,10 @@ function sameContext(ids) {
 // from `contextIds` (the current view by default). The explicit queue survives
 // a context change so user-queued songs are not lost.
 function play(id, contextIds) {
-  const song = songById(id);
-  if (!song || song.missing) return;
+  return selectSong(id, () => playInContext(id, contextIds));
+}
+
+function playInContext(id, contextIds) {
   const ctx = (contextIds && contextIds.length)
     ? contextIds.slice()
     : (state.filtered.length ? state.filtered.map((s) => s.id) : [id]);
@@ -1974,68 +2025,87 @@ function play(id, contextIds) {
   startAudio(id, { source: "auto" });
 }
 
+function playFirst(ids, start = (id) => playInContext(id, ids)) {
+  if (!ids.length) return;
+  const candidates = ids.map((id) => ({ id }));
+  return selectTrack(() => candidates, (choice) => {
+    if (choice) start(choice.id);
+    else toast("No available tracks in this list", true);
+  });
+}
+
 // Play an explicit ordered list (used by "Shuffle filtered" so the order is
 // exactly what the user sees, regardless of the global shuffle mode).
 function playOrder(ids) {
   const clean = ids.filter((id) => songById(id));
-  if (!clean.length) return;
-  const first = clean[0];
-  const qi = state.queue.indexOf(first);
-  if (qi >= 0) state.queue.splice(qi, 1);
-  state.context = clean.slice();
-  state.auto = clean.slice();
-  state.autoPos = 0;
-  startAudio(first, { source: "auto" });
+  return playFirst(clean, (first) => {
+    const qi = state.queue.indexOf(first);
+    if (qi >= 0) state.queue.splice(qi, 1);
+    state.context = clean.slice();
+    state.auto = clean.slice();
+    state.autoPos = clean.indexOf(first);
+    startAudio(first, { source: "auto" });
+  });
+}
+
+function* nextCandidates() {
+  for (const [queueIndex, id] of state.queue.entries()) yield { id, queueIndex };
+  const length = state.auto.length;
+  const first = state.autoPos + 1;
+  // Repeat All may wrap, but never inspect more than one lap.
+  const end = state.repeat === "all" ? first + length : length;
+  for (let i = first; i < end; i++) {
+    const autoPos = i % length;
+    yield { id: state.auto[autoPos], autoPos };
+  }
 }
 
 function nextTrack() {
   clearStopAfter();
-  if (state.queue.length) {
-    startAudio(state.queue.shift(), { source: "explicit" });
-    return;
-  }
-  if (!state.auto.length) { finishPlayback(); return; }
-  if (state.autoPos + 1 < state.auto.length) {
-    state.autoPos += 1;
-    startAudio(state.auto[state.autoPos], { source: "auto" });
-    return;
-  }
-  if (state.repeat === "all") {
-    state.autoPos = 0;
-    startAudio(state.auto[0], { source: "auto" });
-    return;
-  }
-  finishPlayback();
+  return selectTrack(nextCandidates, (choice) => {
+    if (choice?.queueIndex !== undefined) {
+      state.queue.splice(0, choice.queueIndex + 1);
+      startAudio(choice.id, { source: "explicit" });
+      return;
+    }
+    state.queue.length = 0;
+    if (choice) {
+      state.autoPos = choice.autoPos;
+      startAudio(choice.id, { source: "auto" });
+    } else {
+      finishPlayback();
+      if (queuePanelOpen()) renderQueue();
+    }
+  });
 }
 
 function prevTrack() {
   clearStopAfter();
-  if (audio.currentTime > 3) { audio.currentTime = 0; return; }
+  if (audio.currentTime > 3) { trackSelection += 1; audio.currentTime = 0; return; }
   if (state.history.length > 1) {
-    const current = state.history.shift();
-    savePlayHistory();
-    // Going back past a queued song puts it back at the front of the queue so
-    // that "next" retraces exactly what was played.
-    if (current.source === "explicit") state.queue.unshift(current.id);
-    let prev = state.history[0];
-    // Skip history entries whose song was deleted from the library.
-    while (prev && !songById(prev.id)) {
-      state.history.shift();
-      prev = state.history[0];
-    }
-    savePlayHistory();
-    if (!prev) { audio.currentTime = 0; return; }
-    // Restore the autoplay position that was current when `prev` played, so
-    // "next" walks forward through exactly the same sequence.
-    if (prev.autoPos >= 0) state.autoPos = prev.autoPos;
-    startAudio(prev.id, { source: prev.source, record: false });
-    return;
+    return selectTrack(() => state.history.slice(1), (prev) => {
+      const current = state.history[0];
+      if (current?.source === "explicit") state.queue.unshift(current.id);
+      state.history.splice(0, prev ? state.history.indexOf(prev) : state.history.length);
+      savePlayHistory();
+      if (!prev) { audio.currentTime = 0; return; }
+      // Restore the autoplay position so Next retraces the playback sequence.
+      if (prev.autoPos >= 0) state.autoPos = prev.autoPos;
+      startAudio(prev.id, { source: prev.source, record: false });
+    });
   }
   if (state.repeat === "all" && state.auto.length) {
-    state.autoPos = state.auto.length - 1;
-    startAudio(state.auto[state.autoPos], { source: "auto" });
-    return;
+    return selectTrack(function* () {
+      for (let autoPos = state.auto.length - 1; autoPos >= 0; autoPos--) {
+        yield { id: state.auto[autoPos], autoPos };
+      }
+    }, (choice) => {
+      if (!choice) { audio.currentTime = 0; return; }
+      state.autoPos = choice.autoPos;
+      startAudio(choice.id, { source: "auto" });
+    });
   }
+  trackSelection += 1;
   audio.currentTime = 0;
 }
 
@@ -2062,15 +2132,17 @@ function enqueueList(ids, asNext = false) {
   }
   if (!clean.length) return;
   if (!state.currentId) {
-    play(clean[0], clean);
-    state.queue = clean.slice(1);
-    // Those songs are now explicit; keep them out of autoplay so they don't
-    // play a second time when the queued run finishes.
-    const queuedSet = new Set(state.queue);
-    state.auto = state.auto.filter((id, i) => i <= state.autoPos || !queuedSet.has(id));
-    if (queuePanelOpen()) renderQueue();
-    toast(`Started ${clean.length} songs`);
-    return;
+    return playFirst(clean, (first) => {
+      const remaining = clean.slice(clean.indexOf(first));
+      playInContext(first, remaining);
+      state.queue = remaining.slice(1);
+      // Those songs are now explicit; keep them out of autoplay so they don't
+      // play a second time when the queued run finishes.
+      const queuedSet = new Set(state.queue);
+      state.auto = state.auto.filter((id, i) => i <= state.autoPos || !queuedSet.has(id));
+      if (queuePanelOpen()) renderQueue();
+      toast(`Started ${remaining.length} songs`);
+    });
   }
   const add = clean.filter((id) => !state.queue.includes(id));
   const addSet = new Set(add);
@@ -2152,15 +2224,17 @@ function queueRow(song, { current = false, removeIndex, autoIndex, onPlay } = {}
   }
   let play = onPlay;
   if (!play && removeIndex !== undefined) {
-    play = () => {
-      const id = state.queue.splice(removeIndex, 1)[0];
-      if (id) startAudio(id, { source: "explicit" });
-    };
+    play = () => selectSong(song.id, () => {
+      if (state.queue[removeIndex] !== song.id) return;
+      state.queue.splice(removeIndex, 1);
+      startAudio(song.id, { source: "explicit" });
+    });
   } else if (!play && autoIndex !== undefined) {
-    play = () => {
+    play = () => selectSong(song.id, () => {
+      if (state.auto[autoIndex] !== song.id) return;
       state.autoPos = autoIndex;
       startAudio(song.id, { source: "auto" });
-    };
+    });
   }
   if (play) {
     bindPlayGesture(main, play);
@@ -3083,8 +3157,7 @@ async function reloadPlaylists() {
 
 /* ------------------------------ controls ---------------------------- */
 function togglePlay() {
-  if (!state.currentId && state.filtered.length) { play(state.filtered[0].id); return; }
-  if (!state.currentId) return;
+  if (!state.currentId) return playFirst(shownTrackIds());
   if (audio.paused) startPlayback(); else pausePlayback();
 }
 function syncShuffleUI() {
@@ -3729,7 +3802,7 @@ $("#sort").addEventListener("keydown", (e) => {
 });
 
 function shownTrackIds() { return state.filtered.map((song) => song.id); }
-$("#library-play").onclick = () => { const ids = shownTrackIds(); play(ids[0], ids); };
+$("#library-play").onclick = () => playFirst(shownTrackIds());
 $("#library-shuffle").onclick = () => playOrder(shuffleArray(shownTrackIds()));
 $("#library-queue").onclick = () => enqueueList(shownTrackIds());
 $("#library-shuffle-queue").onclick = () => enqueueList(shuffleArray(shownTrackIds()));
@@ -3839,10 +3912,20 @@ async function registerServiceWorker() {
 function streamUrl(song) {
   return new URL(BASE + "api/stream/" + encodeURIComponent(song.id), location.origin).href;
 }
+async function cachedAudioUrls() {
+  try {
+    // The service worker serves originals from either audio cache. Use exact
+    // URL keys: a saved leveled revision alone does not make the original playable.
+    const names = (await window.caches.keys()).filter((name) =>
+      name === "moosic-audio-v5-nav-history-audio" || name === "moosic-audio-v11-admin");
+    const keys = await Promise.all(names.map(async (name) => (await window.caches.open(name)).keys()));
+    return new Set(keys.flat().map((req) => req.url));
+  } catch (_) { return null; } // Storage inaccessible; fall back to saved-offline markers.
+}
 function playbackUrl(song) {
   const original = streamUrl(song);
   const gain = Number(song.gain_db);
-  if (!IS_IOS || !song.audio_revision || !Number.isFinite(gain) || !gain) return original;
+  if (!IS_IOS || song.has_asset === false || !song.audio_revision || !Number.isFinite(gain) || !gain) return original;
   const url = new URL(original);
   url.search = new URLSearchParams({ leveled: "1", rev: song.audio_revision,
     gain: Math.max(-24, Math.min(24, gain)).toFixed(2) });
@@ -3955,5 +4038,5 @@ function setupInstallBanner() {
   setupMediaSession();
   setupInstallBanner();
   const last = state.viewType === "all" && localStorage.getItem("moosic.last");
-  if (last && state.index.has(last)) play(last);
+  if (last && state.index.has(last)) playFirst([last, ...shownTrackIds()], (id) => playInContext(id));
 })();

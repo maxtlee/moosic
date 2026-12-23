@@ -1,13 +1,13 @@
 /* Moosic service worker — app shell + offline audio cache (Range-aware).
  *
  * - App shell: network-first; static assets: stale-while-revalidate.
- * - Covers: cache-first (immutable).
+ * - Covers: revalidate online; use Cache Storage as an offline fallback.
  * - Audio: explicit "save offline" caches the full MP3; playback Range
  *   requests are served as 206 slices from that cache. Opportunistic caching
  *   only happens for full (non-Range) audio fetches. New writes are capped at
  *   MAX_AUDIO; previous live entries remain readable as a fallback.
  */
-const VERSION = "v32-tile-polish";
+const VERSION = "v35-cover-and-playback";
 const SHELL = `moosic-shell-${VERSION}`;
 const STATIC_CACHE = `moosic-static-${VERSION}`;
 // Audio is a durable cache, independent of the app shell. Reuse GitHub's
@@ -27,7 +27,7 @@ const SHELL_URLS = [
 // These cache keys must match the asset URLs in index.html.
 const STATIC_URLS = [
   "static/style.css?v=20261222-tile-polish", "static/mosaic.js?v=20261222-mosaic-zoom",
-  "static/app.js?v=20261222-tile-hover",
+  "static/app.js?v=20261222-playback-availability",
   "favicon.gif?v=20261106b", "static/icon-192.png",
 ];
 
@@ -59,7 +59,7 @@ self.addEventListener("activate", (event) => {
 });
 
 const isAudio = (u) => u.pathname.includes("/api/stream/");
-const isCover = (u) => u.pathname.includes("/api/cover/");
+const isCover = (u) => u.pathname.startsWith(`${scopeURL.pathname}api/cover/`);
 const isStatic = (u) => u.pathname.includes("/static/")
   || /\/(favicon|manifest|apple-touch|icon-\d+)/.test(u.pathname);
 
@@ -70,7 +70,7 @@ self.addEventListener("fetch", (event) => {
 
   if (req.mode === "navigate") { event.respondWith(networkFirst(req)); return; }
   if (isAudio(url)) { event.respondWith(audioHandler(req)); return; }
-  if (isCover(url)) { event.respondWith(cacheFirst(req, COVERS)); return; }
+  if (req.method === "GET" && isCover(url)) { event.respondWith(coverHandler(event)); return; }
   if (isStatic(url)) { event.respondWith(staleWhileRevalidate(req, STATIC_CACHE)); return; }
 });
 
@@ -86,12 +86,22 @@ async function networkFirst(req) {
   }
 }
 
-async function cacheFirst(req, cacheName) {
-  const cache = await caches.open(cacheName);
-  const hit = await cache.match(req);
-  if (hit) return hit;
-  const resp = await fetch(req);
-  if (resp.ok) cache.put(req, resp.clone());
+async function coverHandler(event) {
+  const req = event.request;
+  let resp;
+  try {
+    // Match the cover API's Cache-Control: no-cache, including for older HTTP
+    // cache entries. Browser validators still apply to these stable URLs.
+    resp = await fetch(req, { cache: "no-cache" });
+  } catch (_) {
+    const hit = await caches.match(req, { cacheName: COVERS });
+    return hit || new Response(null, { status: 504 });
+  }
+  if (resp.status === 200) {
+    const copy = resp.clone();
+    event.waitUntil(caches.open(COVERS).then((cache) => cache.put(req, copy))
+      .catch(() => { /* the online response still works */ }));
+  }
   return resp;
 }
 
