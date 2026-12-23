@@ -78,6 +78,7 @@ const state = {
 // uses these ranks as a preference, but can skip ahead to fill its grid.
 const randomSongRanks = new Map();
 let listenScoreWriteRevision = 0;
+let listenScoreSaving = false;
 
 function loadPlayHistory() {
   try {
@@ -161,35 +162,81 @@ function paintArtInto(el, song) {
 
 const validListenScore = (value) => Number.isFinite(value) && value >= 0 && value <= LISTEN_SCORE_MAX;
 const listenScoreOf = (id) => state.listenScores.get(id);
-const listenScoreFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const listenScoreFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 const fmtListenScore = (value) => `${listenScoreFormat.format(value)}%`;
 
-function appendListenScoreButton(box, song, { showLabel = false, closeMenu, restoreFocus } = {}) {
+function appendListenScoreEditor(box, song, { showLabel = false } = {}) {
   const score = song && !song.missing ? listenScoreOf(song.id) : undefined;
   if (score === undefined) return;
-  const button = document.createElement("button");
-  const label = `Listen Score: ${fmtListenScore(score)}`;
-  button.type = "button";
-  button.className = "listen-score-button";
-  button.dataset.listenScoreId = song.id;
-  button.textContent = showLabel ? label : fmtListenScore(score);
-  button.title = `Edit Listen Score (${score}%)`;
-  button.setAttribute("aria-label", `${label} — edit for ${song.title}`);
-  button.setAttribute("aria-haspopup", "dialog");
-  button.onclick = (e) => {
-    e.stopPropagation();
-    const scope = button.closest(".js-now-listen-score, #track-rows, #search-local, #search-yt");
-    closeMenu?.();
-    editListenScore(song, restoreFocus || (() => scope?.querySelector(`[data-listen-score-id="${CSS.escape(song.id)}"]`)));
+  const editor = document.createElement("label");
+  editor.className = "listen-score-editor";
+  const input = document.createElement("input");
+  input.className = "listen-score-input";
+  input.type = "text";
+  input.inputMode = "numeric";
+  input.enterKeyHint = "done";
+  input.setAttribute("aria-label", `Listen Score for ${song.title} (0 to 100)`);
+  input.setAttribute("aria-describedby", "listen-score-help");
+  input.title = "Enter to save; Esc to cancel";
+  const currentScore = () => listenScoreOf(song.id) ?? score;
+  const reset = () => {
+    input.value = fmtListenScore(currentScore());
+    input.removeAttribute("aria-invalid");
   };
-  box.appendChild(button);
+  reset();
+  input.onfocus = () => {
+    if (input.readOnly) return;
+    input.value = String(Math.round(currentScore()));
+    input.select();
+  };
+  input.onblur = () => { if (!input.readOnly) reset(); };
+  input.oninput = () => input.removeAttribute("aria-invalid");
+  input.onkeydown = async (e) => {
+    if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+    e.preventDefault();
+    if (input.readOnly || e.repeat) return;
+    if (e.key === "Escape") { input.blur(); return; }
+    const text = input.value.trim().replace(/%$/, "").trim();
+    const value = /^\d+$/.test(text) ? Number(text) : NaN;
+    if (!validListenScore(value)) {
+      input.setAttribute("aria-invalid", "true");
+      toast("Enter a whole number from 0 to 100.", true);
+      return;
+    }
+    // Confirming the displayed score must not move the song to a different rank.
+    if (value === Math.round(currentScore())) { input.blur(); return; }
+    if (listenScoreSaving) {
+      toast("Another Listen Score is still saving. Try again in a moment.", true);
+      return;
+    }
+    listenScoreSaving = true;
+    input.readOnly = true;
+    input.setAttribute("aria-busy", "true");
+    try {
+      await saveListenScore(song, value);
+      reset();
+      if (document.activeElement === input) input.blur();
+      toast(`Listen Score saved: ${fmtListenScore(listenScoreOf(song.id))}`);
+    } catch (err) {
+      if (document.activeElement !== input) reset();
+      toast(err.message, true);
+    } finally {
+      listenScoreSaving = false;
+      input.readOnly = false;
+      input.removeAttribute("aria-busy");
+    }
+  };
+  if (showLabel) editor.append("Listen Score:");
+  editor.append(input);
+  editor.onclick = (e) => e.stopPropagation();
+  box.appendChild(editor);
 }
 
 function syncPlayerListenScore() {
   const song = songById(state.currentId);
   document.querySelectorAll(".js-now-listen-score").forEach((box) => {
     box.replaceChildren();
-    appendListenScoreButton(box, song, { showLabel: box.classList.contains("ns-listen-score") });
+    appendListenScoreEditor(box, song, { showLabel: box.classList.contains("ns-listen-score") });
   });
 }
 
@@ -203,58 +250,18 @@ function replaceListenScores(entries) {
   if (!$("#search-drop").hidden) renderSearchDropdown();
 }
 
-function editListenScore(song, restoreFocus) {
-  const dialog = $("#listen-score-dialog");
-  const score = listenScoreOf(song.id);
-  if (score === undefined || dialog.open) return;
-  const input = $("#listen-score-input");
-  const status = $("#listen-score-current");
-  const error = $("#listen-score-error");
-  const save = $("#listen-score-save");
-  const close = $("#listen-score-close");
-  const showScore = (value, saved = false) => {
-    input.value = String(value);
-    status.textContent = `${saved ? "Saved. " : ""}Current Listen Score: ${fmtListenScore(value)}`;
-  };
-  $("#listen-score-song").textContent = song.title;
-  error.textContent = "";
-  showScore(score);
-  close.onclick = () => dialog.close();
-  dialog.oncancel = (e) => { if (save.disabled) e.preventDefault(); };
-  dialog.onclose = () => {
-    const target = [restoreFocus(), $("#ns-close"), state.viewType === "search" ? $("#search") : $("#filter-toggle"), $(".brand")]
-      .find((el) => el?.getClientRects().length);
-    target?.focus({ preventScroll: true });
-  };
-  dialog.querySelector("form").onsubmit = async (e) => {
-    e.preventDefault();
-    const value = input.valueAsNumber;
-    if (save.disabled || !validListenScore(value)) return;
-    save.disabled = close.disabled = input.readOnly = true;
-    save.textContent = "Saving…";
-    error.textContent = "";
-    try {
-      const result = await api("/api/listen-scores/" + encodeURIComponent(song.id), {
-        method: "PUT", body: { listen_score: value },
-      });
-      if (result?.id !== song.id || !validListenScore(result.listen_score) ||
-          result.listen_scores?.[song.id] !== result.listen_score) {
-        throw new Error("The server did not return the updated Listen Scores.");
-      }
-      listenScoreWriteRevision++;
-      replaceListenScores(Object.entries(result.listen_scores));
-      apply();
-      if (queuePanelOpen()) renderQueue();
-      showScore(result.listen_score, true);
-    } catch (err) {
-      error.textContent = err.message;
-    } finally {
-      save.disabled = close.disabled = input.readOnly = false;
-      save.textContent = "Save";
-      input.focus();
-    }
-  };
-  dialog.showModal();
+async function saveListenScore(song, value) {
+  const result = await api("/api/listen-scores/" + encodeURIComponent(song.id), {
+    method: "PUT", body: { listen_score: value },
+  });
+  if (result?.id !== song.id || !validListenScore(result.listen_score) ||
+      result.listen_scores?.[song.id] !== result.listen_score) {
+    throw new Error("The server did not return the updated Listen Scores.");
+  }
+  listenScoreWriteRevision++;
+  replaceListenScores(Object.entries(result.listen_scores));
+  apply();
+  if (queuePanelOpen()) renderQueue();
 }
 
 function renderHeroArt(songs) {
@@ -1342,7 +1349,6 @@ function usesMosaic() {
 
 const mosaicWrap = $("#song-mosaic-wrap");
 const mosaicTiles = $("#song-mosaic");
-mosaicTiles.style.setProperty("--tile-gap", `${MOSAIC_GAP}px`);
 let mosaicColumns = 0;
 let mosaicLayout = [];
 let mosaicCursor = 0;
@@ -1579,7 +1585,7 @@ function renderRows(segment, start, end) {
     genre.textContent = s.genre || "";
 
     const score = document.createElement("span");
-    appendListenScoreButton(score, s);
+    appendListenScoreEditor(score, s);
 
     const acts = document.createElement("span");
     acts.className = "acts";
@@ -2839,7 +2845,7 @@ function resultRow({ song, yt, onPlay, action }) {
   sub.textContent = bits.join(" · ");
   main.append(t, sub);
   row.append(thumb, main);
-  if (song) appendListenScoreButton(row, song, { showLabel: true });
+  if (song) appendListenScoreEditor(row, song, { showLabel: true });
   if (action) row.appendChild(action);
   if (onPlay) {
     row.style.cursor = "pointer";
@@ -3464,10 +3470,10 @@ function songMenuItems(song, restoreFocus) {
   return items;
 }
 
-function appendMenuListenScore(menu, song, closeMenu, restoreFocus) {
+function appendMenuListenScore(menu, song) {
   const box = document.createElement("div");
   box.className = "menu-listen-score";
-  appendListenScoreButton(box, song, { showLabel: true, closeMenu, restoreFocus });
+  appendListenScoreEditor(box, song, { showLabel: true });
   if (box.childElementCount) menu.appendChild(box);
 }
 
@@ -3558,7 +3564,7 @@ function openActionSheet(song, trigger) {
     panel.appendChild(chips);
   }
   for (const it of songMenuItems(song, restoreFocus)) {
-    if (it.type === "listen-score") { appendMenuListenScore(panel, song, closeActionSheet, restoreFocus); continue; }
+    if (it.type === "listen-score") { appendMenuListenScore(panel, song); continue; }
     if (it.type === "volume") { panel.appendChild(menuVolume(it.song)); continue; }
     const b = document.createElement("button");
     b.className = "sheet-item" + (it.danger ? " danger" : "");
@@ -3592,7 +3598,7 @@ function openContextMenu(song, x, y, trigger) {
     : songControl(song.id, ".kebab, .song-tile-cover");
   contextMenuReturnFocus = trigger ? restoreFocus : null;
   for (const it of songMenuItems(song, restoreFocus)) {
-    if (it.type === "listen-score") { appendMenuListenScore(menu, song, closeContextMenu, restoreFocus); continue; }
+    if (it.type === "listen-score") { appendMenuListenScore(menu, song); continue; }
     if (it.type === "volume") { menu.appendChild(menuVolume(it.song)); continue; }
     const b = document.createElement("button");
     b.className = "sheet-item" + (it.danger ? " danger" : "");
@@ -3606,7 +3612,7 @@ function openContextMenu(song, x, y, trigger) {
   const r = menu.getBoundingClientRect();
   menu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + "px";
   menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + "px";
-  if (trigger) menu.querySelector("button")?.focus({ preventScroll: true });
+  if (trigger) menu.querySelector("button, input")?.focus({ preventScroll: true });
 }
 
 mosaicTiles.addEventListener("keydown", (e) => {
@@ -3665,6 +3671,7 @@ mosaicTiles.addEventListener("click", (e) => {
 }, true);
 
 document.addEventListener("contextmenu", (e) => {
+  if (e.target.closest("input, textarea")) return; // keep native copy/paste in fields
   const row = e.target.closest("[data-song-id]");
   if (row && row.dataset.songId) {
     const song = songById(row.dataset.songId);
@@ -3675,8 +3682,6 @@ document.addEventListener("contextmenu", (e) => {
       return;
     }
   }
-  const tag = (e.target.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "textarea") return; // keep native copy/paste in fields
   e.preventDefault();
   closeContextMenu();
 });
@@ -3856,8 +3861,13 @@ $("#filter-toggle").onclick = (e) => toggleLibraryPopup(e.currentTarget, $("#fil
 $("#filter-clear").addEventListener("click", clearFilters);
 syncFilterUI();
 
+// A click can leave a button focused. Keep its focus, but reserve Space for
+// playback until the user navigates controls with Tab again.
+let pointerNavigation = false;
+document.addEventListener("pointerdown", () => { pointerNavigation = true; }, true);
 document.addEventListener("keydown", (e) => {
-  if (e.defaultPrevented || $("#tag-dialog").open || $("#listen-score-dialog").open) return;
+  if (e.key === "Tab") pointerNavigation = false;
+  if (e.defaultPrevented || $("#tag-dialog").open) return;
   const typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) || document.activeElement.isContentEditable;
   if (!$("#sheet-root").hidden) {
     if (e.key === "Escape") closeActionSheet();
@@ -3883,9 +3893,11 @@ document.addEventListener("keydown", (e) => {
   if (libraryPopup?.panel.contains(e.target)) return;
   if (typing || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === "/") { e.preventDefault(); search.focus(); return; }
-  if (e.code === "Space" && e.target.closest("button, a, summary")) return;
-  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
-  else if (e.key === "ArrowRight") audio.currentTime += 5;
+  if (e.code === "Space") {
+    if ($("#context-menu").contains(e.target) || (!pointerNavigation && e.target.closest("button, a, summary"))) return;
+    e.preventDefault();
+    if (!e.repeat) togglePlay();
+  } else if (e.key === "ArrowRight") audio.currentTime += 5;
   else if (e.key === "ArrowLeft") audio.currentTime -= 5;
   else if (e.key === "n") nextTrack();
   else if (e.key === "p") prevTrack();

@@ -20,7 +20,8 @@ const third = { id: "third", title: "Third" }; // no server availability signal
 function element() {
   return {
     children: [], dataset: {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
-    contains: () => false, querySelectorAll: () => [], addEventListener() {}, setAttribute() {},
+    contains: () => false, querySelectorAll: () => [], addEventListener() {},
+    setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; },
     appendChild(child) { this.children.push(child); },
     append(...children) { this.children.push(...children); },
   };
@@ -28,6 +29,7 @@ function element() {
 
 function client({ ios = false, offline = [], entries = {}, beforeCache = async () => {} } = {}) {
   const handlers = new Map();
+  const documentHandlers = new Map();
   class Audio {
     paused = true;
     currentTime = 0;
@@ -44,11 +46,11 @@ function client({ ios = false, offline = [], entries = {}, beforeCache = async (
     if (!elements.has(selector)) elements.set(selector, element());
     return elements.get(selector);
   };
+  node("#sheet-root").hidden = true;
   const storage = new Map([["moosic.offline", JSON.stringify(offline)]]);
   let cacheReads = 0;
   const context = vm.createContext({
     location, URL, URLSearchParams, Audio,
-    MOSAIC_GAP: 0,
     navigator: { userAgent: ios ? "iPhone" : "", serviceWorker: { controller: {} } },
     window: {
       matchMedia: () => ({ matches: false }), addEventListener() {},
@@ -59,7 +61,10 @@ function client({ ios = false, offline = [], entries = {}, beforeCache = async (
     },
     document: {
       documentElement: element(), querySelector: node, querySelectorAll: () => [],
-      createElement: element, addEventListener() {},
+      createElement: element, addEventListener(name, handler) {
+        if (!documentHandlers.has(name)) documentHandlers.set(name, []);
+        documentHandlers.get(name).push(handler);
+      },
     },
     CSS: { escape: (id) => id },
     localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
@@ -75,8 +80,20 @@ function client({ ios = false, offline = [], entries = {}, beforeCache = async (
   state.index = new Map(songs.map((song) => [song.id, song]));
   state.filtered = songs;
   const call = (fn, ...args) => run(fn)(...args);
+  const documentEvent = (name, event) => documentHandlers.get(name)?.forEach((handler) => handler(event));
+  function key(key, target, options = {}) {
+    context.document.activeElement = target;
+    const event = {
+      key, code: key === " " ? "Space" : key, target, defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      ...options,
+    };
+    documentEvent("keydown", event);
+    return event.defaultPrevented;
+  }
   return {
-    state, audio, call, node,
+    state, audio, call, node, key, run,
+    pointerDown: (target) => documentEvent("pointerdown", { target }),
     event: (name) => handlers.get(name)(),
     toasts: () => node("#toasts").children.map((el) => el.textContent),
     cacheReads: () => cacheReads,
@@ -85,6 +102,93 @@ function client({ ios = false, offline = [], entries = {}, beforeCache = async (
 
 const played = (state) => Array.from(state.history, ({ id }) => id);
 const tick = () => new Promise(setImmediate);
+
+test("inline Listen Score shows whole numbers and keeps the underlying percentile", async () => {
+  const { state, call, node, run, toasts } = client();
+  state.listenScores.set(first.id, 50.75);
+  run(`
+    const scoreRequests = [];
+    api = async (url, options) => {
+      scoreRequests.push({ url, ...options });
+      return { id: "first", listen_score: 88.25, listen_scores: { first: 88.25 } };
+    };
+    apply = () => {};
+    queuePanelOpen = () => false;
+    renderSearchDropdown = () => {};
+  `);
+  const box = node("#test-score");
+  call("appendListenScoreEditor", box, first);
+  const [input] = box.children[0].children;
+  input.select = () => {};
+  input.blur = () => input.onblur();
+  run("document.activeElement = document.querySelector('#test-score').children[0].children[0]");
+  const press = (key) => input.onkeydown({ key, preventDefault() {} });
+  const displayed = (value) => `${value.toLocaleString()}%`;
+  assert.equal(input.value, displayed(51));
+  input.onfocus();
+  assert.equal(input.value, "51");
+  await press("Enter");
+  assert.equal(input.value, displayed(51));
+  assert.equal(run("scoreRequests.length"), 0);
+  assert.equal(state.listenScores.get(first.id), 50.75);
+  input.onfocus();
+  input.value = "60";
+  await press("Escape");
+  assert.equal(input.value, displayed(51));
+  input.onfocus();
+  for (const invalid of ["101", "87.8", "87,8"]) {
+    input.value = invalid;
+    await press("Enter");
+    assert.equal(input["aria-invalid"], "true");
+  }
+  assert.equal(run("scoreRequests.length"), 0);
+  input.value = "88";
+  await press("Enter");
+  assert.equal(run("scoreRequests.length"), 1);
+  assert.equal(run("scoreRequests[0].url"), "/api/listen-scores/first");
+  assert.equal(run("scoreRequests[0].method"), "PUT");
+  assert.equal(run("scoreRequests[0].body.listen_score"), 88);
+  assert.equal(input["aria-invalid"], undefined);
+  assert.equal(state.listenScores.get(first.id), 88.25);
+  assert.equal(input.value, displayed(88));
+  assert.equal(toasts().at(-1), `Listen Score saved: ${displayed(88)}`);
+});
+
+test("Space toggles playback instead of activating a pointer-focused button, without dropping focus", () => {
+  const { audio, call, pointerDown, key } = client();
+  const button = { tagName: "BUTTON", closest: () => button };
+  call("play", first.id);
+
+  assert.equal(key("Tab", button), false);
+  assert.equal(key(" ", button), false); // Tab-focused controls keep native Space activation.
+  assert.equal(audio.paused, false);
+
+  pointerDown(button);
+  assert.equal(key(" ", button), true);
+  assert.equal(audio.paused, true);
+  assert.equal(key(" ", button, { repeat: true }), true);
+  assert.equal(audio.paused, true);
+  assert.equal(key(" ", button), true);
+  assert.equal(audio.paused, false);
+
+  key("Tab", button, { shiftKey: true });
+  assert.equal(key(" ", button), false);
+  assert.equal(audio.paused, false);
+});
+
+test("Space respects text entry, modified keys, and open menu controls", () => {
+  const { audio, call, node, pointerDown, key } = client();
+  const button = { tagName: "BUTTON", closest: () => button };
+  call("play", first.id);
+  pointerDown(button);
+
+  assert.equal(key(" ", { tagName: "INPUT" }), false);
+  assert.equal(key(" ", { tagName: "DIV", isContentEditable: true }), false);
+  assert.equal(key(" ", button, { ctrlKey: true }), false);
+  node("#context-menu").contains = (target) => target === button;
+  assert.equal(key(" ", button), false);
+  assert.equal(audio.paused, false);
+});
 
 test("ended consumes missing explicit picks, plays the next queued song, then resumes autoplay", async () => {
   const { state, audio, call, event, toasts, cacheReads } = client();

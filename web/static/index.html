@@ -13,7 +13,7 @@
   <link rel="icon" type="image/gif" href="favicon.gif?v=20261106b">
   <link rel="apple-touch-icon" href="apple-touch-icon.png?v=20261106b">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="static/style.css?v=20261223-mosaic-touch-captions">
+  <link rel="stylesheet" href="static/style.css?v=20261223-inline-score-flush-mosaic">
 </head>
 <body>
   <div class="layout">
@@ -177,7 +177,7 @@
           <p class="muted">Playback and navigation shortcuts work when you’re not typing or editing a field.</p>
         </div>
         <dl class="shortcuts-list">
-          <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
+          <div><dt><kbd>Space</kbd></dt><dd>Play or pause, even after clicking a button. If you tab to a button, Space activates that button instead.</dd></div>
           <div><dt><kbd aria-label="Left arrow">←</kbd></dt><dd>Seek back 5 seconds</dd></div>
           <div><dt><kbd aria-label="Right arrow">→</kbd></dt><dd>Seek forward 5 seconds</dd></div>
           <div><dt><kbd>p</kbd></dt><dd>Restart the song or go to the previous song</dd></div>
@@ -188,7 +188,7 @@
         <div class="shortcuts-tip">
           <h2>Stop button</h2>
           <p>Click or tap <strong>Stop</strong> to end playback without waiting for the song to finish. Double-click, double-tap, or press and hold to toggle <strong>Stop after this song</strong>.</p>
-          <p>With the keyboard, focus <strong>Stop</strong> and press <kbd>Enter</kbd> or <kbd>Space</kbd> to stop. You can also choose <strong>Stop after this song</strong> from the current song’s menu.</p>
+          <p>With the keyboard, tab to <strong>Stop</strong> and press <kbd>Enter</kbd> or <kbd>Space</kbd> to stop. You can also choose <strong>Stop after this song</strong> from the current song’s menu.</p>
         </div>
       </section>
 
@@ -411,23 +411,6 @@
 
   <div id="modal-root" class="modal-root" hidden></div>
   <dialog id="tag-dialog" class="modal tag-dialog" aria-labelledby="tag-dialog-title"></dialog>
-  <dialog id="listen-score-dialog" class="modal listen-score-dialog" aria-labelledby="listen-score-title">
-    <form>
-      <h3 id="listen-score-title">Edit Listen Score</h3>
-      <p id="listen-score-song" class="hint"></p>
-      <p id="listen-score-current" role="status"></p>
-      <label>Target percentile (0–100)
-        <input id="listen-score-input" type="number" inputmode="decimal" min="0" max="100" step="any"
-               required autofocus aria-describedby="listen-score-hint">
-      </label>
-      <p id="listen-score-hint" class="hint">Enter a number from 0 to 100, including decimals. The final percentile depends on the whole library.</p>
-      <p id="listen-score-error" class="listen-score-error" role="alert"></p>
-      <div class="modal-actions">
-        <button id="listen-score-close" class="btn" type="button">Close</button>
-        <button id="listen-score-save" class="btn btn-primary" type="submit">Save</button>
-      </div>
-    </form>
-  </dialog>
   <div id="install-banner" class="install-banner" hidden>
     <div>
       <strong>Install Moosic</strong>
@@ -437,9 +420,10 @@
   </div>
 
   <div id="toasts" class="toasts" role="status" aria-atomic="false"></div>
+  <span id="listen-score-help" hidden>Enter a whole number from 0 to 100. Press Enter to save or Escape to cancel.</span>
   <span id="stop-help" hidden>Double-click or hold to stop after this song.</span>
   <audio id="audio" preload="metadata"></audio>
-  <script src="static/mosaic.js?v=20261223-mosaic-cutoffs"></script>
-  <script src="static/app.js?v=20261222-playback-availability"></script>
+  <script src="static/mosaic.js?v=20261223-inline-score-flush-mosaic"></script>
+  <script src="static/app.js?v=20261223-whole-listen-score"></script>
 </body>
 </html>

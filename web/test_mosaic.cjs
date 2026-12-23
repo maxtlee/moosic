@@ -21,21 +21,13 @@ test("uses three percentile bands, including their lower boundaries", () => {
   assert.equal(mosaicTileSize(100), 3);
 });
 
-test("matches the old 4×4 size to the closest whole-column fit", () => {
-  const gap = 6;
-  for (const [width, oldColumns] of [
-    [240, 4], [320, 4], [390, 5], [540, 7], [900, 12], [1440, 19], [1920, 25],
+test("uses whole columns close to the target size and fills the width without gaps", () => {
+  for (const [width, expectedColumns] of [
+    [240, 3], [320, 3], [390, 4], [540, 5], [900, 9], [1440, 14], [1920, 19],
   ]) {
     const { columns, step } = mosaicMetrics(width);
-    const oldSide = 4 * (width + gap) / oldColumns - gap;
-    const newSide = 3 * step - gap;
-    assert(columns >= 3);
-    assert(Math.abs(columns * step - gap - width) < 1e-10);
-    for (const alternative of [columns - 1, columns + 1].filter((count) => count >= 3)) {
-      const alternativeSide = 3 * (width + gap) / alternative - gap;
-      assert(Math.abs(newSide - oldSide) <= Math.abs(alternativeSide - oldSide));
-    }
-    if (oldColumns % 4 === 0) assert(Math.abs(newSide - oldSide) < 1e-10);
+    assert.equal(columns, expectedColumns);
+    assert(Math.abs(columns * step - width) < 1e-10);
   }
 });
 
@@ -45,7 +37,7 @@ test("fits more, physically smaller tiles at lower browser zoom levels", () => {
   let previousSide = Infinity;
   for (const zoom of [1.25, 1, 0.9, 0.75, 0.5]) {
     const { columns, step } = mosaicMetrics(screenWidth / zoom);
-    const physicalSide = (step - 6) * zoom;
+    const physicalSide = step * zoom;
     assert(columns > previousColumns);
     assert(physicalSide < previousSide);
     previousColumns = columns;

@@ -1,6 +1,5 @@
 "use strict";
 
-const MOSAIC_GAP = 6;
 const MOSAIC_CUTOFFS = [85, 96];
 const MOSAIC_MAX_SIZE = MOSAIC_CUTOFFS.length + 1;
 // Three steps at this density match four steps in the previous grid, up to
@@ -15,9 +14,8 @@ function mosaicTileSize(score) {
 }
 
 function mosaicMetrics(width) {
-  const span = width + MOSAIC_GAP;
-  const columns = Math.max(MOSAIC_MAX_SIZE, Math.round(span / MOSAIC_TARGET_STEP));
-  return { columns, step: span / columns };
+  const columns = Math.max(MOSAIC_MAX_SIZE, Math.round(width / MOSAIC_TARGET_STEP));
+  return { columns, step: width / columns };
 }
 
 function packMosaic(sizes, columns) {

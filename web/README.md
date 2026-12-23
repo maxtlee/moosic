@@ -192,7 +192,8 @@ force-push. If a retry is blocked by divergence, inspect and sync manually.
 The Moosic logo opens All Songs. The **Playlists** dropdown next to the logo
 opens and manages playlists. The cover mosaic has three square tile sizes from
 whole-library Listen Scores: below 85% gets a 1×1 tile, 85% to below 96% gets
-2×2, and 96% and up gets 3×3. It fills the available width; zoom your browser
+2×2, and 96% and up gets 3×3. Tiles meet edge to edge with square corners and
+fill the available width; zoom your browser
 out for smaller tiles and more columns. It starts with a new random order on
 each refresh and rearranges tiles to fill the grid. When the available squares
 can't fill a space, neutral trim fills it without changing song sizes. Use
@@ -274,10 +275,12 @@ to a deterministic gradient tile.
 
 **Listen Score** is a song's percentile across the whole library, not across
 the current playlist or filter. The lowest score is 0%, the highest is 100%,
-and a one-song library shows 100%. Click a score or use the song menu to
-enter a percentile from 0 to 100. The editor shows the nearest attainable
-percentile after saving. Listen Score drives the filter, mosaic size, sort
-option and Smart Shuffle. All Songs still starts in a random order.
+and a one-song library shows 100%. Edit the score directly in its text box
+(in the song menu for mosaic tiles). Enter a whole number from 0 to 100 and
+press **Enter** to save or **Esc** to cancel. Leaving the field without saving
+also discards the edit. The box shows the resulting percentile rounded to a
+whole number. The filter, mosaic size, sort option and Smart Shuffle still use
+the underlying score. All Songs still starts in a random order.
 
 On first use the server migrates `ratings.json` without modifying it. Rated
 songs get `old_rating + 0.1 × random()` to keep the five original tiers in
