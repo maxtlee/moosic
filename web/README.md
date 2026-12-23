@@ -460,11 +460,12 @@ view — and a full listening history keeps back/next exact inverses.
 - **Click vs double-click:** on mouse/trackpad devices, **double-click** a row to
   play (a single click does nothing, avoiding accidental playback); touch
   devices keep single-tap. Right-click / ⋮ opens the song menu.
-- **Mosaic tiles:** click the cover to play. Hover to reveal the title, artist,
-  **Play next**, and **Add to queue** without changing the tile size. The title
-  and artist also appear when you focus a tile with the keyboard.
-  The tile’s Listen Score is in its context menu only. Open it with right-click,
-  a touch long press, or **Shift+F10** while a tile control has keyboard focus.
+- **Mosaic tiles:** click or tap the cover to play. With a mouse, hover to reveal
+  the title, artist, **Play next**, and **Add to queue** without changing the tile
+  size. The title and artist also appear on keyboard focus and are always
+  visible on touch devices. On touch, press and hold a tile to open its menu for
+  queue actions and the tile’s Listen Score. You can also open the menu with
+  right-click or **Shift+F10** while a tile control has keyboard focus.
 - **Song menu:** right-click a song row (desktop) or use the **⋮** kebab
   (touch) to open the same menu — Play, Preview 10s, Play next, Add to queue,
   Add to playlist, Stop after this song (for the current track), Download,

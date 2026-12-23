@@ -171,6 +171,9 @@ a { color: inherit; text-decoration: none; }
   opacity: 0;
 }
 .song-tile:has(:focus-visible) .song-tile-caption { opacity: 1; }
+@media (hover: none) {
+  .song-tile-caption { opacity: 1; }
+}
 .song-tile-caption > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .song-tile-cover {
   position: absolute; inset: 0; width: 100%; height: 100%;
