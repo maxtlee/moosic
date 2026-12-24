@@ -1297,7 +1297,7 @@ function applyInner() {
 
   $("#view-count").textContent = `${rows.length.toLocaleString()}/${total.toLocaleString()} tracks`;
   $("#tag-shown").disabled = shownSongIds().length === 0;
-  for (const selector of ["#library-play", "#library-shuffle", "#library-queue", "#library-shuffle-queue"]) {
+  for (const selector of ["#library-play", "#library-queue"]) {
     $(selector).disabled = rows.length === 0;
   }
   $("#empty").hidden = rows.length !== 0;
@@ -2037,20 +2037,6 @@ function playFirst(ids, start = (id) => playInContext(id, ids)) {
   return selectTrack(() => candidates, (choice) => {
     if (choice) start(choice.id);
     else toast("No available tracks in this list", true);
-  });
-}
-
-// Play an explicit ordered list (used by "Shuffle filtered" so the order is
-// exactly what the user sees, regardless of the global shuffle mode).
-function playOrder(ids) {
-  const clean = ids.filter((id) => songById(id));
-  return playFirst(clean, (first) => {
-    const qi = state.queue.indexOf(first);
-    if (qi >= 0) state.queue.splice(qi, 1);
-    state.context = clean.slice();
-    state.auto = clean.slice();
-    state.autoPos = clean.indexOf(first);
-    startAudio(first, { source: "auto" });
   });
 }
 
@@ -3808,9 +3794,7 @@ $("#sort").addEventListener("keydown", (e) => {
 
 function shownTrackIds() { return state.filtered.map((song) => song.id); }
 $("#library-play").onclick = () => playFirst(shownTrackIds());
-$("#library-shuffle").onclick = () => playOrder(shuffleArray(shownTrackIds()));
 $("#library-queue").onclick = () => enqueueList(shownTrackIds());
-$("#library-shuffle-queue").onclick = () => enqueueList(shuffleArray(shownTrackIds()));
 $("#tag-shown").onclick = tagShownSongs;
 $("#layout-toggle").onclick = () => {
   state.libraryLayout = usesMosaic() ? "list" : "mosaic";

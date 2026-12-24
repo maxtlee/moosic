@@ -302,12 +302,11 @@ test("a known-playable song still tries leveled then original on iOS and keeps n
   assert.equal(cacheReads(), 0);
 });
 
-test("list Play, Shuffle, and Queue start at the first playable song", async () => {
-  for (const mode of ["#library-play", "shuffle-order", "#library-queue"]) {
+test("list Play and Queue start at the first playable song", async () => {
+  for (const mode of ["#library-play", "#library-queue"]) {
     const { state, audio, node, call } = client();
     state.filtered = [missing, first, missing2, second];
-    if (mode === "shuffle-order") await call("playOrder", [missing.id, first.id, missing2.id, second.id]);
-    else await node(mode).onclick();
+    await node(mode).onclick();
     assert.deepEqual(audio.urls, [stream(first.id)]);
     await call("nextTrack");
     assert.deepEqual(audio.urls, [stream(first.id), stream(second.id)]);

@@ -41,8 +41,8 @@ playlists, albums, Listen Scores, a queue and smart shuffle.
   the data repo.
 - **Filters** — a pop-up with multi-select genres (all
   selected by default, with invert), multi-select tags and an inclusive
-  min–max Listen Score slider, applied to the song list and playlists; play, shuffle,
-  queue or shuffle-queue the filtered list.
+  min–max Listen Score slider, applied to the song list and playlists; play or
+  queue the filtered list.
 - **Auto-genre** — new songs are categorized from soundtrack cues, language,
   the existing library, then iTunes, instead of always landing in *Unsorted*.
 - **Album covers** — real album art scraped from iTunes, falling back to the

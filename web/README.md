@@ -484,12 +484,10 @@ view — and a full listening history keeps back/next exact inverses.
   appends, and ✕ removes an item. **Clear queue** empties both upcoming layers
   without interrupting the current track. On mobile this is a right-hand drawer.
 - **Playlists:** the playlist header has **＋ Add songs** (search your library
-  and select without scrolling the whole list), **＋ Queue** (append the whole
-  playlist to the explicit queue), **⤨ Shuffle queue** (append it in a fresh
-  random order) and **Play all**. Playing any playlist row re-seeds autoplay
-  from that playlist, even if the song was already queued from another view.
-  The same four list actions (**Play**, **Shuffle**, **Queue**, **Shuffle
-  queue**) are available on *All songs*, genre, album and filtered views.
+  and select without scrolling the whole list). Playing any playlist row
+  re-seeds autoplay from that playlist, even if the song was already queued
+  from another view. The **Play** and **Queue** controls act on the shown
+  songs in playlists, *All songs*, genre, album and filtered views.
 - **History:** Moosic keeps up to 200 plays, including repeats. **Clear history**
   removes them without changing the queue. History lives in `localStorage`, so
   it is per-browser and never enters the data repo.
