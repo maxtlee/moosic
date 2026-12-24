@@ -5,6 +5,7 @@ const MOSAIC_MAX_SIZE = MOSAIC_CUTOFFS.length + 1;
 // Three steps at this density match four steps in the previous grid, up to
 // the rounding needed to keep whole columns and fill the available width.
 const MOSAIC_TARGET_STEP = 100;
+const MOSAIC_MOBILE_COLUMNS = 6;
 
 function mosaicTileSize(score) {
   for (let i = MOSAIC_CUTOFFS.length - 1; i >= 0; i--) {
@@ -13,8 +14,9 @@ function mosaicTileSize(score) {
   return 1;
 }
 
-function mosaicMetrics(width) {
-  const columns = Math.max(MOSAIC_MAX_SIZE, Math.round(width / MOSAIC_TARGET_STEP));
+function mosaicMetrics(width, compact = false) {
+  const columns = compact ? MOSAIC_MOBILE_COLUMNS
+    : Math.max(MOSAIC_MAX_SIZE, Math.round(width / MOSAIC_TARGET_STEP));
   return { columns, step: width / columns };
 }
 

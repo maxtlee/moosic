@@ -1349,6 +1349,7 @@ function usesMosaic() {
 
 const mosaicWrap = $("#song-mosaic-wrap");
 const mosaicTiles = $("#song-mosaic");
+const mobileMosaic = window.matchMedia("(max-width: 820px)");
 let mosaicColumns = 0;
 let mosaicLayout = [];
 let mosaicCursor = 0;
@@ -1356,7 +1357,7 @@ let mosaicRows = 0;
 
 function updateMosaicWidth() {
   const width = mosaicWrap.getBoundingClientRect().width;
-  const { columns, step } = mosaicMetrics(width);
+  const { columns, step } = mosaicMetrics(width, mobileMosaic.matches);
   mosaicTiles.style.setProperty("--tile-step", `${step}px`);
   return columns;
 }
@@ -1373,6 +1374,7 @@ function resizeMosaic() {
 
 if ("ResizeObserver" in window) new ResizeObserver(resizeMosaic).observe(mosaicWrap);
 else window.addEventListener("resize", resizeMosaic);
+mobileMosaic.addEventListener("change", resizeMosaic);
 
 let nextSongBatchTrigger;
 const songBatchObserver = "IntersectionObserver" in window ? new IntersectionObserver((entries) => {

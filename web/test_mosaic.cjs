@@ -45,6 +45,14 @@ test("fits more, physically smaller tiles at lower browser zoom levels", () => {
   }
 });
 
+test("uses exactly six columns across the full mobile mosaic width", () => {
+  for (const width of [240, 320, 390, 412, 540, 819.5, 820]) {
+    const { columns, step } = mosaicMetrics(width, true);
+    assert.equal(columns, 6);
+    assert(Math.abs(columns * step - width) < 1e-10);
+  }
+});
+
 function checkPacking(sizes, columns) {
   const tiles = packMosaic(sizes, columns);
   const rows = tiles.reduce((height, tile) => Math.max(height, tile.row + tile.height), 0);

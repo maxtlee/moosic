@@ -193,8 +193,8 @@ The Moosic logo opens All Songs. The **Playlists** dropdown next to the logo
 opens and manages playlists. The cover mosaic has three square tile sizes from
 whole-library Listen Scores: below 85% gets a 1×1 tile, 85% to below 96% gets
 2×2, and 96% and up gets 3×3. Tiles meet edge to edge with square corners and
-fill the available width; zoom your browser
-out for smaller tiles and more columns. It starts with a new random order on
+fill the available width. Mobile uses six columns; on desktop, zoom out for
+smaller tiles and more columns. The mosaic starts with a new random order on
 each refresh and rearranges tiles to fill the grid. When the available squares
 can't fill a space, neutral trim fills it without changing song sizes. Use
 **List view** for exact sort order. The library toolbar shows

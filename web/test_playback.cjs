@@ -53,7 +53,7 @@ function client({ ios = false, offline = [], entries = {}, beforeCache = async (
     location, URL, URLSearchParams, Audio,
     navigator: { userAgent: ios ? "iPhone" : "", serviceWorker: { controller: {} } },
     window: {
-      matchMedia: () => ({ matches: false }), addEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {},
       caches: {
         async keys() { cacheReads += 1; await beforeCache(); return Object.keys(entries); },
         async open(name) { return { keys: async () => entries[name].map((url) => ({ url })) }; },
